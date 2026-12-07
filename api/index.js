@@ -3193,6 +3193,8 @@ app.post('/api/ashtechpay/status', checkAuth, async (req, res) => {
         reference,
         ussdCode: transData.ussdCode || null,
         providerMessage: transData.providerMessage || null,
+        flow: transData.flow || null,
+        waveUrl: transData.waveUrl || null,
       });
     }
 
@@ -3218,6 +3220,8 @@ app.post('/api/ashtechpay/status', checkAuth, async (req, res) => {
       status: result.status,
       reference,
       providerStatus: providerData.status || null,
+      flow: transData.flow || null,
+      waveUrl: transData.waveUrl || null,
     });
   } catch (error) {
     console.error('[AshTech Pay] Vérification:', error.message);
