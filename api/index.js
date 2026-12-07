@@ -4122,7 +4122,7 @@ adminRouter.put('/availability', async (req, res) => {
       ...current,
       [key]: {
         enabled: req.body.enabled,
-        message: message || existing.message || AVAILABILITY_CATALOG[key].message,
+        message,
       },
     };
     await ref.set({
