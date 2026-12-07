@@ -214,6 +214,37 @@ app.get('/api/availability', async (req, res) => {
 });
 
 
+
+const AVAILABILITY_API_GATES = Object.freeze({
+  '/api/create-fapshi-checkout': 'payment_cameroon',
+  '/api/nelsiuspay/checkout': 'payment_card',
+  '/api/ashtechpay/checkout': 'payment_ashtech',
+  '/api/create-swychr': 'payment_africa',
+  '/api/mtp/order': 'order_automatic',
+  '/api/smmwiz/order': 'order_automatic',
+  '/api/afriqueboost/order': 'order_advanced',
+});
+
+app.use(async (req, res, next) => {
+  if (req.method !== 'POST') return next();
+  const key = AVAILABILITY_API_GATES[req.path];
+  if (!key) return next();
+  try {
+    const items = await readAvailabilitySettings();
+    const item = items[key];
+    if (item && item.enabled === false) {
+      return res.status(503).json({
+        success: false,
+        unavailable: true,
+        error: item.message || 'Ce service est temporairement en maintenance.',
+      });
+    }
+  } catch (error) {
+    console.warn('[Availability] Contrôle API indisponible, poursuite de la requête:', error.message);
+  }
+  return next();
+});
+
 const MTP_API_URL    = 'https://morethanpanel.com/api/v2';
 const MTP_USD_TO_XAF = 650;
 const MTP_MULTIPLIER = 2.5;
