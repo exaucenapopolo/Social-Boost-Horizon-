@@ -324,10 +324,15 @@
             stopPolling();
             showState('OTP_REQUIRED', data.providerMessage || 'Un code de validation est requis.', { ussdCode: data.ussdCode });
           } else {
-            showState('PENDING', 'La demande est toujours en cours chez l’opérateur. Validez-la sur votre téléphone.');
+            showState('PENDING', 'La demande est toujours en cours chez l’opérateur. Validez-la sur votre téléphone.', {
+              flow: data.flow,
+              waveUrl: data.waveUrl
+            });
           }
+          return data.status;
         } catch (error) {
           if (showErrors) showNotice(error.message, 'error');
+          return null;
         }
       }
 
@@ -409,8 +414,8 @@
         $('paymentState').classList.add('show');
         $('stateTitle').textContent = 'Vérification de votre paiement';
         $('stateMessage').textContent = 'Nous récupérons le statut de votre transaction.';
-        await checkStatus(true);
-        startPolling();
+        const status = await checkStatus(true);
+        if (status === 'PENDING') startPolling();
       }
 
       auth.onAuthStateChanged(async user => {
