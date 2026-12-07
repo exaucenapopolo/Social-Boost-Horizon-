@@ -2812,6 +2812,52 @@ function convertAshtechNetToXAF(netAmount, currency) {
   return Math.round(amount * rate);
 }
 
+async function setAshtechPendingUnlessFinal(transRef, updateData) {
+  let saved = null;
+  await db.runTransaction(async transaction => {
+    const snap = await transaction.get(transRef);
+    if (!snap.exists) throw new Error('Recharge AshTech introuvable.');
+    const current = snap.data() || {};
+    if (current.status === 'CONFIRMED' || current.status === 'FAILED' || current.creditedAt) {
+      saved = current;
+      return;
+    }
+    transaction.update(transRef, updateData);
+    saved = { ...current, ...updateData };
+  });
+  return saved;
+}
+
+async function setAshtechFailedUnlessCredited(transRef, userId, reason, source = 'ashtechpay-status', providerResponse = null) {
+  let changed = false;
+  let finalStatus = 'FAILED';
+  let amountXAF = 0;
+  await db.runTransaction(async transaction => {
+    const snap = await transaction.get(transRef);
+    if (!snap.exists) throw new Error('Recharge AshTech introuvable.');
+    const current = snap.data() || {};
+    if (current.status === 'CONFIRMED' || current.creditedAt) {
+      finalStatus = 'CONFIRMED';
+      return;
+    }
+    amountXAF = Number(current.creditedAmountXAF || 0);
+    transaction.update(transRef, {
+      status: 'FAILED',
+      failureReason: reason || 'Paiement refusé ou expiré chez AshTech Pay.',
+      lastChecked: admin.firestore.FieldValue.serverTimestamp(),
+      ...(providerResponse ? { providerResponse: JSON.stringify(providerResponse).substring(0, 2000) } : {}),
+    });
+    changed = true;
+  });
+  if (changed) {
+    await upsertDepositOperationLog({
+      provider: 'AshTech Pay', transactionId: transRef.id, userId,
+      amountXAF, status: 'FAILED', action: 'Recharge échouée', source,
+    });
+  }
+  return finalStatus;
+}
+
 function ashtechRequestBaseUrl(req) {
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'socialboosthorizon.com').split(',')[0].trim();
   return 'https://' + host;
@@ -2837,28 +2883,22 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
   const userId = transData.userId;
 
   if (providerStatus === 'FAILED') {
-    if (transData.status !== 'CONFIRMED' && !transData.creditedAt) {
-      await transRef.update({
-        status: 'FAILED',
-        failureReason: providerData?.message || providerData?.reason || 'Paiement refusé ou expiré chez AshTech Pay.',
-        lastChecked: admin.firestore.FieldValue.serverTimestamp(),
-        providerResponse: JSON.stringify(providerData || {}).substring(0, 2000),
-      });
-      await upsertDepositOperationLog({
-        provider: 'AshTech Pay', transactionId: reference, userId,
-        amountXAF: Number(transData.creditedAmountXAF || 0), status: 'FAILED',
-        action: 'Recharge échouée', source: 'ashtechpay-status',
-      });
-    }
-    return { status: transData.status === 'CONFIRMED' ? 'CONFIRMED' : 'FAILED', credited: false };
+    const finalStatus = await setAshtechFailedUnlessCredited(
+      transRef, userId,
+      providerData?.message || providerData?.reason || 'Paiement refusé ou expiré chez AshTech Pay.',
+      'ashtechpay-status',
+      providerData || null
+    );
+    return { status: finalStatus, credited: false };
   }
 
   if (providerStatus !== 'CONFIRMED') {
-    await transRef.update({
-      status: transData.status === 'OTP_REQUIRED' ? 'OTP_REQUIRED' : 'PENDING',
+    const pendingStatus = transData.status === 'OTP_REQUIRED' ? 'OTP_REQUIRED' : 'PENDING';
+    const saved = await setAshtechPendingUnlessFinal(transRef, {
+      status: pendingStatus,
       lastChecked: admin.firestore.FieldValue.serverTimestamp(),
     });
-    return { status: transData.status === 'OTP_REQUIRED' ? 'OTP_REQUIRED' : 'PENDING', credited: false };
+    return { status: saved.status === 'CONFIRMED' || saved.status === 'FAILED' ? saved.status : pendingStatus, credited: false };
   }
 
   const remoteId = String(providerData?.transaction_id || providerData?.id || transData.ashtechTransactionId || '').trim();
@@ -3058,7 +3098,7 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
     if (!transactionId) throw new Error('AshTech n’a pas retourné d’identifiant de transaction.');
     const flow = String(data.flow || '').toLowerCase() === 'wave' ? 'wave' : 'ussd_push';
 
-    await transRef.update({
+    const saved = await setAshtechPendingUnlessFinal(transRef, {
       status: 'PENDING',
       ashtechTransactionId: transactionId,
       providerReference: data.reference || reference,
@@ -3067,6 +3107,12 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
       lastChecked: admin.firestore.FieldValue.serverTimestamp(),
       providerResponse: JSON.stringify(data).substring(0, 2000),
     });
+    if (saved.status === 'CONFIRMED') {
+      return res.json({ success: true, status: 'CONFIRMED', reference, creditedAmountXAF: saved.creditedAmountXAF || 0 });
+    }
+    if (saved.status === 'FAILED') {
+      return res.json({ success: true, status: 'FAILED', reference, message: saved.failureReason || 'Paiement échoué.' });
+    }
     await upsertDepositOperationLog({ provider: 'AshTech Pay', transactionId: reference, userId, amountXAF: 0, status: 'PENDING', action: 'Recharge initiée', source: 'ashtechpay-init' });
 
     return res.json({
@@ -3082,11 +3128,11 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
     });
   } catch (error) {
     console.error('[AshTech Pay] Initiation:', error.message);
-    await transRef.set({
-      status: 'FAILED',
-      failureReason: error.message || 'Erreur lors de la création du paiement.',
-      lastChecked: admin.firestore.FieldValue.serverTimestamp(),
-    }, { merge: true }).catch(() => {});
+    await setAshtechFailedUnlessCredited(
+      transRef, userId,
+      error.message || 'Erreur lors de la création du paiement.',
+      'ashtechpay-init'
+    ).catch(() => {});
     return res.status(502).json({ success: false, error: error.message || 'Impossible d’initier le paiement AshTech.' });
   }
 });
@@ -3138,7 +3184,7 @@ app.post('/api/ashtechpay/otp', checkAuth, async (req, res) => {
     const transactionId = String(data.transaction_id || data.id || '').trim();
     if (!transactionId) throw new Error('AshTech n’a pas retourné d’identifiant après validation OTP.');
     const flow = String(data.flow || '').toLowerCase() === 'wave' ? 'wave' : 'ussd_push';
-    await transRef.update({
+    const saved = await setAshtechPendingUnlessFinal(transRef, {
       status: 'PENDING',
       ashtechTransactionId: transactionId,
       providerReference: data.reference || transData.providerReference,
@@ -3148,6 +3194,12 @@ app.post('/api/ashtechpay/otp', checkAuth, async (req, res) => {
       lastChecked: admin.firestore.FieldValue.serverTimestamp(),
       providerResponse: JSON.stringify(data).substring(0, 2000),
     });
+    if (saved.status === 'CONFIRMED') {
+      return res.json({ success: true, status: 'CONFIRMED', reference, creditedAmountXAF: saved.creditedAmountXAF || 0 });
+    }
+    if (saved.status === 'FAILED') {
+      return res.json({ success: true, status: 'FAILED', reference, message: saved.failureReason || 'Paiement échoué.' });
+    }
     await upsertDepositOperationLog({ provider: 'AshTech Pay', transactionId: reference, userId, amountXAF: 0, status: 'PENDING', action: 'OTP validé, paiement en cours', source: 'ashtechpay-otp' });
     return res.json({
       success: true,
@@ -3246,16 +3298,13 @@ app.post('/api/ashtechpay/webhook', async (req, res) => {
     const transData = transDoc.data() || {};
 
     if (event === 'payment.failed') {
-      if (transData.status !== 'CONFIRMED' && !transData.creditedAt) {
-        await transRef.update({
-          status: 'FAILED',
-          failureReason: 'Paiement refusé ou annulé chez AshTech Pay.',
-          lastChecked: admin.firestore.FieldValue.serverTimestamp(),
-          providerResponse: JSON.stringify(req.body || {}).substring(0, 2000),
-        });
-        await upsertDepositOperationLog({ provider: 'AshTech Pay', transactionId: transRef.id, userId: transData.userId, amountXAF: 0, status: 'FAILED', action: 'Recharge échouée', source: 'ashtechpay-webhook' });
-      }
-      return res.status(200).json({ received: true, status: 'FAILED' });
+      const finalStatus = await setAshtechFailedUnlessCredited(
+        transRef, transData.userId,
+        'Paiement refusé ou annulé chez AshTech Pay.',
+        'ashtechpay-webhook',
+        req.body || null
+      );
+      return res.status(200).json({ received: true, status: finalStatus });
     }
 
     if (event !== 'payment.completed' || !transactionId) {
@@ -6288,7 +6337,7 @@ adminRouter.get('/deposits', async (req, res) => {
     ];
     const statusVariants = {
       CONFIRMED: ['CONFIRMED','confirmed','SUCCESS','success','SUCCEEDED','succeeded','PAID','paid','SUCCESSFUL','successful','completed','COMPLETED'],
-      PENDING: ['PENDING','pending','PROCESSING','processing','INITIATED','initiated','WAITING','waiting'],
+      PENDING: ['PENDING','pending','PROCESSING','processing','INITIATED','initiated','WAITING','waiting','OTP_REQUIRED','otp_required','INITIATING','initiating'],
       FAILED: ['FAILED','failed','FAILURE','failure','CANCELLED','cancelled','REJECTED','rejected','EXPIRED','expired'],
     };
 
