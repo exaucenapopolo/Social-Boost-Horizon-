@@ -775,6 +775,13 @@
   <div class="modal" id="depositModal">
     <div class="modal-box">
       <h3><i class="fa-solid fa-wallet"></i> Mode de paiement</h3>
+      <div class="modal-option" id="depositAshtech" data-maintenance-key="payment_ashtech">
+        <i class="fa-solid fa-globe-africa"></i>
+        <div>
+          <strong>Paiement Afrique & cryptomonnaie · Nouveau</strong>
+          <p style="font-size:0.8rem; opacity:0.7;">Recharge depuis plusieurs pays africains.</p>
+        </div>
+      </div>
       <div class="modal-option" id="depositCameroon" data-maintenance-key="payment_cameroon">
         <i class="fa-solid fa-mobile-alt"></i>
         <div>
@@ -794,13 +801,6 @@
         <div>
           <strong>Carte bancaire / PayPal</strong>
           <p style="font-size:0.8rem; opacity:0.7;">Visa, Mastercard et PayPal</p>
-        </div>
-      </div>
-      <div class="modal-option" id="depositAshtech" data-maintenance-key="payment_ashtech">
-        <i class="fa-solid fa-bolt"></i>
-        <div>
-          <strong>AshTech Pay · Nouveau</strong>
-          <p style="font-size:0.8rem; opacity:0.7;">16 pays · MTN, Orange, Airtel, M-Pesa, Wave…</p>
         </div>
       </div>
       <button class="modal-close" id="closeDepositModal">Annuler</button>
@@ -1181,14 +1181,14 @@
             all.push({ __id: d.id, __ts: timestamp, __type: 'swychr', ...data });
           });
 
-          // 4. Chargement sécurisé des recharges AshTech Pay via le backend
+          // 4. Chargement sécurisé de l'historique du moyen de paiement via le backend
           const ashtechToken = await auth.currentUser.getIdToken();
           const ashtechHistoryResponse = await fetch('https://socialboosthorizon.com/api/ashtechpay/history', {
             headers: { 'Authorization': 'Bearer ' + ashtechToken }
           });
           const ashtechHistory = await ashtechHistoryResponse.json().catch(() => ({}));
           if (!ashtechHistoryResponse.ok || !ashtechHistory.success) {
-            throw new Error(ashtechHistory.error || 'Impossible de charger les recharges AshTech Pay.');
+            throw new Error(ashtechHistory.error || 'Impossible de charger cet historique de recharge.');
           }
           (ashtechHistory.transactions || []).forEach(item => {
             all.push({
@@ -1253,7 +1253,7 @@
               }
             } else if (item.__type === 'ashtechpay') {
               amount = Number(item.creditedAmountXAF || 0);
-              label = 'Recharge AshTech Pay · ' + (item.countryName || item.countryCode || '');
+              label = 'Recharge Afrique & cryptomonnaie · ' + (item.countryName || item.countryCode || '');
               icon = 'fa-bolt';
               iconClass = 'recharge';
               typeClass = 'type-recharge';
