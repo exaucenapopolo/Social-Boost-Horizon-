@@ -3058,6 +3058,7 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
   try {
     await transRef.set(transactionData);
     const response = await callAshtechPay('/v1/collect', 'POST', {
+      user_id: ASHTECH_MERCHANT_USER_ID,
       amount,
       currency,
       phone,
@@ -3166,6 +3167,7 @@ app.post('/api/ashtechpay/otp', checkAuth, async (req, res) => {
     if (transData.status !== 'OTP_REQUIRED') return res.status(409).json({ success: false, error: 'Cette recharge n’attend pas de code OTP.' });
 
     const response = await callAshtechPay('/v1/collect', 'POST', {
+      user_id: ASHTECH_MERCHANT_USER_ID,
       amount: Number(transData.requestedAmount),
       currency: transData.currency,
       phone: transData.phone,
@@ -3234,6 +3236,34 @@ app.post('/api/ashtechpay/otp', checkAuth, async (req, res) => {
   } catch (error) {
     console.error('[AshTech Pay] Validation OTP:', error.message);
     return res.status(502).json({ success: false, error: error.message || 'Erreur pendant la validation OTP.' });
+  }
+});
+
+app.get('/api/ashtechpay/history', checkAuth, async (req, res) => {
+  try {
+    const snapshot = await db.collection('ashtechpayTransactions')
+      .where('userId', '==', req.user.uid)
+      .limit(100)
+      .get();
+    const transactions = snapshot.docs.map(doc => {
+      const data = doc.data() || {};
+      return {
+        id: doc.id,
+        reference: data.reference || doc.id,
+        provider: 'AshTech Pay',
+        status: data.status || 'PENDING',
+        requestedAmount: Number(data.requestedAmount || 0),
+        requestedCurrency: data.requestedCurrency || data.currency || '',
+        creditedAmountXAF: data.creditedAmountXAF == null ? null : Number(data.creditedAmountXAF),
+        countryCode: data.countryCode || null,
+        countryName: data.countryName || null,
+        createdAtMs: getTimestampMs(data.createdAt || data.dateInitiated),
+      };
+    }).sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return res.json({ success: true, transactions });
+  } catch (error) {
+    console.error('[AshTech Pay] Historique:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger votre historique AshTech.' });
   }
 });
 
