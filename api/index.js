@@ -2912,18 +2912,21 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
     throw new Error('La devise confirmée par AshTech ne correspond pas à la devise de la recharge.');
   }
 
-  const grossRaw = providerData?.total_amount !== undefined ? providerData.total_amount : providerData?.amount;
+  // AshTech documente total_amount comme brut dans le webhook.
+  // Dans GET /v1/transaction/:id, le champ amount correspond au net après frais.
+  // On ne compare donc le brut que lorsqu'il est explicitement transmis.
+  const grossRaw = providerData?.total_amount;
   if (grossRaw !== undefined && grossRaw !== null && Number.isFinite(Number(grossRaw))) {
     if (Math.round(Number(grossRaw)) !== Math.round(Number(transData.requestedAmount))) {
       throw new Error('Le montant brut confirmé par AshTech ne correspond pas au montant demandé.');
     }
   }
 
-  // L'API de statut fournit credited_amount (net après frais). Le webhook
-  // documente amount comme net ; on ne substitue jamais le montant brut.
+  // credited_amount est prioritaire (réponse collect). Les réponses de statut
+  // et webhooks Direct API documentent amount comme montant net après frais.
   const netRaw = providerData?.credited_amount !== undefined && providerData?.credited_amount !== null
     ? providerData.credited_amount
-    : fallbackNetAmount;
+    : (fallbackNetAmount !== null && fallbackNetAmount !== undefined ? fallbackNetAmount : providerData?.amount);
   const netAmount = Number(netRaw);
   if (!Number.isFinite(netAmount) || netAmount <= 0) {
     throw new Error('Le montant net après frais est absent de la confirmation AshTech.');
@@ -3067,7 +3070,7 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
     if (response.status === 400 && String(response.data?.error || '').toLowerCase() === 'otp_required') {
       const providerReference = String(response.data?.reference || '').trim();
       if (!providerReference) throw new Error('AshTech demande un OTP sans fournir la référence nécessaire à la reprise.');
-      await transRef.update({
+      const otpSaved = await setAshtechPendingUnlessFinal(transRef, {
         status: 'OTP_REQUIRED',
         providerReference,
         ussdCode: response.data?.ussd_code || null,
@@ -3075,6 +3078,12 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
         lastChecked: admin.firestore.FieldValue.serverTimestamp(),
         providerResponse: JSON.stringify(response.data).substring(0, 2000),
       });
+      if (otpSaved.status === 'CONFIRMED') {
+        return res.json({ success: true, status: 'CONFIRMED', reference, creditedAmountXAF: otpSaved.creditedAmountXAF || 0 });
+      }
+      if (otpSaved.status === 'FAILED') {
+        return res.json({ success: true, status: 'FAILED', reference, message: otpSaved.failureReason || 'Paiement échoué.' });
+      }
       await upsertDepositOperationLog({ provider: 'AshTech Pay', transactionId: reference, userId, amountXAF: 0, status: 'PENDING', action: 'Validation OTP requise', source: 'ashtechpay-init' });
       return res.json({
         success: true,
@@ -3088,8 +3097,11 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
 
     if (!response.ok) {
       const message = response.data?.message || response.data?.error || 'AshTech Pay a refusé la demande de paiement.';
-      await transRef.update({ status: 'FAILED', failureReason: message, lastChecked: admin.firestore.FieldValue.serverTimestamp() });
-      await upsertDepositOperationLog({ provider: 'AshTech Pay', transactionId: reference, userId, amountXAF: 0, status: 'FAILED', action: 'Initiation échouée', source: 'ashtechpay-init' });
+      const finalStatus = await setAshtechFailedUnlessCredited(transRef, userId, message, 'ashtechpay-init', response.data || null);
+      if (finalStatus === 'CONFIRMED') {
+        const fresh = await transRef.get();
+        return res.json({ success: true, status: 'CONFIRMED', reference, creditedAmountXAF: fresh.data()?.creditedAmountXAF || 0 });
+      }
       return res.status(response.status >= 500 ? 502 : 400).json({ success: false, error: message });
     }
 
@@ -3167,16 +3179,25 @@ app.post('/api/ashtechpay/otp', checkAuth, async (req, res) => {
     if (!response.ok) {
       const message = response.data?.message || response.data?.error || 'Le code OTP a été refusé.';
       if (String(response.data?.error || '').toLowerCase() === 'otp_required') {
-        await transRef.update({
+        const otpSaved = await setAshtechPendingUnlessFinal(transRef, {
           status: 'OTP_REQUIRED',
           ussdCode: response.data?.ussd_code || transData.ussdCode || null,
           providerMessage: message,
           lastChecked: admin.firestore.FieldValue.serverTimestamp(),
         });
+        if (otpSaved.status === 'CONFIRMED') {
+          return res.json({ success: true, status: 'CONFIRMED', reference, creditedAmountXAF: otpSaved.creditedAmountXAF || 0 });
+        }
+        if (otpSaved.status === 'FAILED') {
+          return res.json({ success: true, status: 'FAILED', reference, message: otpSaved.failureReason || 'Paiement échoué.' });
+        }
         return res.status(400).json({ success: false, status: 'OTP_REQUIRED', error: message, ussdCode: response.data?.ussd_code || transData.ussdCode || null });
       }
-      await transRef.update({ status: 'FAILED', failureReason: message, lastChecked: admin.firestore.FieldValue.serverTimestamp() });
-      await upsertDepositOperationLog({ provider: 'AshTech Pay', transactionId: reference, userId, amountXAF: 0, status: 'FAILED', action: 'Validation OTP échouée', source: 'ashtechpay-otp' });
+      const finalStatus = await setAshtechFailedUnlessCredited(transRef, userId, message, 'ashtechpay-otp', response.data || null);
+      if (finalStatus === 'CONFIRMED') {
+        const fresh = await transRef.get();
+        return res.json({ success: true, status: 'CONFIRMED', reference, creditedAmountXAF: fresh.data()?.creditedAmountXAF || 0 });
+      }
       return res.status(response.status >= 500 ? 502 : 400).json({ success: false, error: message });
     }
 
