@@ -1171,15 +1171,22 @@
             all.push({ __id: d.id, __ts: timestamp, __type: 'swychr', ...data });
           });
 
-          // 4. Chargement des recharges AshTech Pay
-          const ashtechTrans = await db.collection('ashtechpayTransactions').where('userId', '==', currentUid).limit(100).get();
-          ashtechTrans.forEach(d => {
-            const data = d.data();
-            const createdAt = data.createdAt;
-            const timestamp = createdAt && typeof createdAt.toDate === 'function'
-              ? createdAt.toDate().getTime()
-              : (createdAt ? new Date(createdAt).getTime() : 0);
-            all.push({ __id: d.id, __ts: timestamp, __type: 'ashtechpay', ...data });
+          // 4. Chargement sécurisé des recharges AshTech Pay via le backend
+          const ashtechToken = await auth.currentUser.getIdToken();
+          const ashtechHistoryResponse = await fetch('https://socialboosthorizon.com/api/ashtechpay/history', {
+            headers: { 'Authorization': 'Bearer ' + ashtechToken }
+          });
+          const ashtechHistory = await ashtechHistoryResponse.json().catch(() => ({}));
+          if (!ashtechHistoryResponse.ok || !ashtechHistory.success) {
+            throw new Error(ashtechHistory.error || 'Impossible de charger les recharges AshTech Pay.');
+          }
+          (ashtechHistory.transactions || []).forEach(item => {
+            all.push({
+              __id: item.id,
+              __ts: Number(item.createdAtMs || 0),
+              __type: 'ashtechpay',
+              ...item
+            });
           });
 
           // Tri combiné décroissant (plus récent au plus ancien)
