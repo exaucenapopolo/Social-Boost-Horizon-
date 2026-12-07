@@ -788,6 +788,13 @@
           <p style="font-size:0.8rem; opacity:0.7;">Mobile Money internationaux</p>
         </div>
       </div>
+      <div class="modal-option" id="depositAshtech">
+        <i class="fa-solid fa-bolt"></i>
+        <div>
+          <strong>AshTech Pay · Nouveau</strong>
+          <p style="font-size:0.8rem; opacity:0.7;">16 pays · MTN, Orange, Airtel, M-Pesa, Wave…</p>
+        </div>
+      </div>
       <button class="modal-close" id="closeDepositModal">Annuler</button>
     </div>
   </div>
@@ -1003,10 +1010,12 @@
       const closeDepositModal = document.getElementById('closeDepositModal');
       const depositCameroon = document.getElementById('depositCameroon');
       const depositInternational = document.getElementById('depositInternational');
+      const depositAshtech = document.getElementById('depositAshtech');
       document.getElementById('depositMainBtn').addEventListener('click', () => depositModal.classList.add('active'));
       closeDepositModal.addEventListener('click', () => depositModal.classList.remove('active'));
       depositCameroon.addEventListener('click', () => { window.location.href = 'fonds.html'; });
       depositInternational.addEventListener('click', () => { window.location.href = 'paid.html'; });
+      depositAshtech.addEventListener('click', () => { window.location.href = 'ashtechpay.html'; });
 
       // Transfert
       const transferModal = document.getElementById('transferModal');
@@ -1162,6 +1171,17 @@
             all.push({ __id: d.id, __ts: timestamp, __type: 'swychr', ...data });
           });
 
+          // 4. Chargement des recharges AshTech Pay
+          const ashtechTrans = await db.collection('ashtechpayTransactions').where('userId', '==', currentUid).limit(100).get();
+          ashtechTrans.forEach(d => {
+            const data = d.data();
+            const createdAt = data.createdAt;
+            const timestamp = createdAt && typeof createdAt.toDate === 'function'
+              ? createdAt.toDate().getTime()
+              : (createdAt ? new Date(createdAt).getTime() : 0);
+            all.push({ __id: d.id, __ts: timestamp, __type: 'ashtechpay', ...data });
+          });
+
           // Tri combiné décroissant (plus récent au plus ancien)
           all.sort((a,b) => b.__ts - a.__ts);
           
@@ -1214,6 +1234,27 @@
                 statusClass = 'status-failed';
                 typeClass = 'type-failed';
               }
+            } else if (item.__type === 'ashtechpay') {
+              amount = Number(item.creditedAmountXAF || 0);
+              label = 'Recharge AshTech Pay · ' + (item.countryName || item.countryCode || '');
+              icon = 'fa-bolt';
+              iconClass = 'recharge';
+              typeClass = 'type-recharge';
+              amountClass = 'positive';
+              const st = String(item.status || '').toLowerCase();
+              if (st === 'confirmed') {
+                status = 'Validé';
+                statusClass = 'status-success';
+              } else if (st === 'failed') {
+                status = 'Échoué';
+                statusClass = 'status-failed';
+                typeClass = 'type-failed';
+              } else {
+                status = st === 'otp_required' ? 'Code requis' : 'En attente';
+                statusClass = 'status-pending';
+                typeClass = 'type-pending';
+                isPending = true;
+              }
             }
             
             const dateStr = item.__ts ? new Date(item.__ts).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
@@ -1221,12 +1262,17 @@
             // Construction du lien de vérification si en attente
             let verifyLink = '';
             if (isPending) {
-              verifyLink = `<a href="https://socialboosthorizon.com/payment-success.html?transactionId=${encodeURIComponent(item.__id)}&source=${encodeURIComponent(item.__type)}" class="btn-verify" target="_blank"><i class="fas fa-check-circle"></i> Vérifier</a>`;
+              const verifyUrl = item.__type === 'ashtechpay'
+                ? 'ashtechpay.html?reference=' + encodeURIComponent(item.__id)
+                : 'https://socialboosthorizon.com/payment-success.html?transactionId=' + encodeURIComponent(item.__id) + '&source=' + encodeURIComponent(item.__type);
+              verifyLink = `<a href="${verifyUrl}" class="btn-verify" target="_blank"><i class="fas fa-check-circle"></i> Vérifier</a>`;
             }
 
             const div = document.createElement('div');
             div.className = `activity-item ${typeClass}`;
-            const formattedAmount = formatCurrency(Math.abs(amount));
+            const formattedAmount = item.__type === 'ashtechpay' && !item.creditedAmountXAF
+              ? Number(item.requestedAmount || 0).toLocaleString('fr-FR') + ' ' + (item.requestedCurrency || item.currency || '')
+              : formatCurrency(Math.abs(amount));
             const sign = amountClass === 'positive' ? '+' : '-';
             div.innerHTML = `
               <div class="activity-icon ${iconClass}"><i class="fa-solid ${icon}"></i></div>
