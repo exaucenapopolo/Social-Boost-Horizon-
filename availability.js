@@ -2,14 +2,14 @@
   'use strict';
 
   const PAGE_AVAILABILITY = Object.freeze({
-    'paiement-carte.html': 'payment_card',
-    'fonds.html': 'payment_cameroon',
-    'paid.html': 'payment_africa',
-    'ashtechpay.html': 'payment_ashtech',
-    'commander.html': 'order_standard',
-    'commande-automatique.html': 'order_automatic',
-    'commande-revendeur.html': 'order_reseller',
-    'commande-avancee.html': 'order_advanced'
+    'paiement-carte': 'payment_card',
+    'fonds': 'payment_cameroon',
+    'paid': 'payment_africa',
+    'ashtechpay': 'payment_ashtech',
+    'commander': 'order_standard',
+    'commande-automatique': 'order_automatic',
+    'commande-revendeur': 'order_reseller',
+    'commande-avancee': 'order_advanced'
   });
 
   function addStyles() {
@@ -120,7 +120,8 @@
       const data = await response.json();
       if (!data || !data.success || !data.items) return;
 
-      const currentPage = window.location.pathname.split('/').pop().toLowerCase();
+      const cleanPath = window.location.pathname.replace(/\\/+$/, '');
+      const currentPage = cleanPath.split('/').pop().toLowerCase().replace(/\\.html$/, '');
       const pageKey = PAGE_AVAILABILITY[currentPage];
       if (pageKey && data.items[pageKey] && data.items[pageKey].enabled === false) {
         showPageMaintenance(data.items[pageKey]);
