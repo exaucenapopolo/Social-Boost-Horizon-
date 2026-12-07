@@ -37,6 +37,19 @@ export default async function handler(req, res) {
     }
 
     try {
+        const isResellerOrder = Boolean(req.body?.isResellerOrder);
+        const availabilityKey = isResellerOrder ? 'order_reseller' : 'order_standard';
+        const availabilityDoc = await db.collection('platformSettings').doc('availability').get();
+        const availabilityItems = availabilityDoc.exists ? (availabilityDoc.data()?.items || {}) : {};
+        const availabilityItem = availabilityItems[availabilityKey];
+        if (availabilityItem?.enabled === false) {
+            return res.status(503).json({
+                success: false,
+                unavailable: true,
+                error: availabilityItem.message || 'Ce parcours de commande est temporairement en maintenance.'
+            });
+        }
+
         const { exoServiceId, link, quantity, comments, contactType, contact, isGuest, storeId, customerEmail } = req.body;
         let uid;
         let orderedFromStore = null;
