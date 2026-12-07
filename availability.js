@@ -1,0 +1,140 @@
+(() => {
+  'use strict';
+
+  const PAGE_AVAILABILITY = Object.freeze({
+    'paiement-carte.html': 'payment_card',
+    'fonds.html': 'payment_cameroon',
+    'paid.html': 'payment_africa',
+    'ashtechpay.html': 'payment_ashtech',
+    'commander.html': 'order_standard',
+    'commande-automatique.html': 'order_automatic',
+    'commande-revendeur.html': 'order_reseller',
+    'commande-avancee.html': 'order_advanced'
+  });
+
+  function addStyles() {
+    if (document.getElementById('sbhAvailabilityStyles')) return;
+    const style = document.createElement('style');
+    style.id = 'sbhAvailabilityStyles';
+    style.textContent = [
+      '.sbh-maintenance-choice{opacity:.48!important;filter:grayscale(1);cursor:not-allowed!important;position:relative}',
+      '.sbh-maintenance-choice .sbh-maintenance-badge{display:inline-flex;align-items:center;gap:5px;margin:7px 0 0;padding:4px 8px;border-radius:30px;background:rgba(248,113,113,.15);border:1px solid rgba(248,113,113,.35);color:#fecaca;font-size:.68rem;font-weight:800;letter-spacing:.02em}',
+      '.sbh-maintenance-overlay{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:22px;background:rgba(5,8,13,.48);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}',
+      '.sbh-maintenance-card{width:min(100%,480px);padding:clamp(24px,5vw,38px);border:1px solid rgba(245,166,35,.32);border-radius:22px;background:linear-gradient(145deg,#202630,#12171e);box-shadow:0 24px 90px rgba(0,0,0,.55);text-align:center;color:#f4f6f8;font-family:Inter,system-ui,sans-serif}',
+      '.sbh-maintenance-icon{width:66px;height:66px;margin:0 auto 18px;border-radius:20px;display:grid;place-items:center;background:rgba(245,166,35,.12);color:#f5a623;font-size:1.6rem}',
+      '.sbh-maintenance-card h2{font-size:clamp(1.25rem,4vw,1.6rem);margin:0 0 10px;color:#fff}',
+      '.sbh-maintenance-card p{margin:0;color:#c3cad4;font-size:.92rem;line-height:1.7}',
+      '.sbh-maintenance-card .sbh-maintenance-note{display:block;margin-top:10px;color:#929cab;font-size:.78rem}',
+      '.sbh-maintenance-home{display:inline-flex;align-items:center;justify-content:center;gap:9px;margin-top:22px;padding:12px 18px;border-radius:11px;background:#f5a623;color:#171717;text-decoration:none;font-weight:800}'
+    ].join('');
+    document.head.appendChild(style);
+  }
+
+  function disableChoice(element, item) {
+    if (!element) return;
+    element.classList.add('sbh-maintenance-choice');
+    element.dataset.maintenanceEnabled = 'false';
+    element.setAttribute('aria-disabled', 'true');
+    element.setAttribute('title', item.message || 'Temporairement indisponible');
+    const target = element.querySelector('.pm-body, .card-content, .modal-option-content') || element;
+    let badge = element.querySelector('.sbh-maintenance-badge');
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'sbh-maintenance-badge';
+      badge.innerHTML = '<i class="fas fa-tools" aria-hidden="true"></i> Indisponible · Maintenance';
+      target.appendChild(badge);
+    }
+  }
+
+  function enableChoice(element) {
+    if (!element) return;
+    element.classList.remove('sbh-maintenance-choice');
+    element.dataset.maintenanceEnabled = 'true';
+    element.removeAttribute('aria-disabled');
+    element.removeAttribute('title');
+    element.querySelectorAll('.sbh-maintenance-badge').forEach(node => node.remove());
+  }
+
+  function applyDashboard(items) {
+    document.querySelectorAll('[data-maintenance-key]').forEach(element => {
+      const item = items[element.dataset.maintenanceKey];
+      if (!item) return;
+      if (item.enabled === false) disableChoice(element, item);
+      else enableChoice(element);
+    });
+
+    document.addEventListener('click', event => {
+      const choice = event.target.closest('[data-maintenance-key]');
+      if (!choice || choice.dataset.maintenanceEnabled !== 'false') return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    }, true);
+    document.addEventListener('keydown', event => {
+      const choice = event.target.closest('[data-maintenance-key]');
+      if (!choice || choice.dataset.maintenanceEnabled !== 'false') return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  function showPageMaintenance(item) {
+    addStyles();
+    document.body.style.overflow = 'hidden';
+    document.querySelectorAll('body > *:not(#sbhMaintenanceOverlay)').forEach(node => {
+      node.style.filter = 'blur(6px)';
+      node.style.pointerEvents = 'none';
+      node.style.userSelect = 'none';
+      node.setAttribute('aria-hidden', 'true');
+    });
+
+    const overlay = document.createElement('div');
+    overlay.id = 'sbhMaintenanceOverlay';
+    overlay.className = 'sbh-maintenance-overlay';
+    overlay.setAttribute('role', 'alertdialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'sbhMaintenanceTitle');
+    overlay.innerHTML = [
+      '<div class="sbh-maintenance-card">',
+      '<div class="sbh-maintenance-icon"><i class="fas fa-tools"></i></div>',
+      '<h2 id="sbhMaintenanceTitle">Service temporairement indisponible</h2>',
+      '<p></p>',
+      '<span class="sbh-maintenance-note">Nos équipes travaillent à rétablir le service. Merci de revenir un peu plus tard.</span>',
+      '<a class="sbh-maintenance-home" href="dashboard.html"><i class="fas fa-arrow-left"></i> Retour au tableau de bord</a>',
+      '</div>'
+    ].join('');
+    overlay.querySelector('p').textContent = item.message || 'Ce service est temporairement en maintenance.';
+    document.body.appendChild(overlay);
+  }
+
+  async function init() {
+    try {
+      const response = await fetch('/api/availability', {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' }
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (!data || !data.success || !data.items) return;
+
+      const currentPage = window.location.pathname.split('/').pop().toLowerCase();
+      const pageKey = PAGE_AVAILABILITY[currentPage];
+      if (pageKey && data.items[pageKey] && data.items[pageKey].enabled === false) {
+        showPageMaintenance(data.items[pageKey]);
+        return;
+      }
+      applyDashboard(data.items);
+    } catch (error) {
+      console.warn('[SBH Availability] Statut de disponibilité non chargé:', error.message);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})();
