@@ -2946,7 +2946,7 @@ async function getAshtechCountries(forceRefresh = false, allowStale = true) {
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       }, { merge: true });
     } catch (cacheError) {
-      console.warn('[Payment countries] Impossible d'enregistrer le cache partagé:', cacheError.message);
+      console.warn("[Payment countries] Impossible d'enregistrer le cache partagé:", cacheError.message);
     }
     return countries;
   } catch (error) {
