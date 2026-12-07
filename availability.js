@@ -120,8 +120,9 @@
       const data = await response.json();
       if (!data || !data.success || !data.items) return;
 
-      const cleanPath = window.location.pathname.replace(/\\/+$/, '');
-      const currentPage = cleanPath.split('/').pop().toLowerCase().replace(/\\.html$/, '');
+      const pathParts = window.location.pathname.split('/').filter(Boolean);
+      let currentPage = String(pathParts[pathParts.length - 1] || '').toLowerCase();
+      if (currentPage.endsWith('.html')) currentPage = currentPage.slice(0, -5);
       const pageKey = PAGE_AVAILABILITY[currentPage];
       if (pageKey && data.items[pageKey] && data.items[pageKey].enabled === false) {
         showPageMaintenance(data.items[pageKey]);
