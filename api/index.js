@@ -166,6 +166,54 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date().toISOString() });
 });
 
+
+const AVAILABILITY_CATALOG = Object.freeze({
+  payment_card: { type: 'payment', label: 'Carte bancaire / PayPal', page: 'paiement-carte.html', message: 'Le paiement par carte bancaire et PayPal est temporairement en maintenance.' },
+  payment_cameroon: { type: 'payment', label: 'Mobile Money Cameroun', page: 'fonds.html', message: 'Le paiement Mobile Money au Cameroun est temporairement en maintenance.' },
+  payment_africa: { type: 'payment', label: 'Mobile Money autres pays africains', page: 'paid.html', message: 'Le paiement Mobile Money international est temporairement en maintenance.' },
+  payment_ashtech: { type: 'payment', label: 'AshTech Pay', page: 'ashtechpay.html', message: 'AshTech Pay est temporairement en maintenance.' },
+  order_standard: { type: 'order', label: 'Commande Standard', page: 'commander.html', message: 'Les commandes Standard sont temporairement en maintenance.' },
+  order_automatic: { type: 'order', label: 'Commande Automatique', page: 'commande-automatique.html', message: 'Les commandes Automatiques sont temporairement en maintenance.' },
+  order_reseller: { type: 'order', label: 'Commande Revendeur', page: 'commande-revendeur.html', message: 'Les commandes Revendeur sont temporairement en maintenance.' },
+  order_advanced: { type: 'order', label: 'Commande Avancée', page: 'commande-avancee.html', message: 'Les commandes Avancées sont temporairement en maintenance.' },
+});
+
+const AVAILABILITY_SETTINGS_REF = () => db.collection('platformSettings').doc('availability');
+function normalizeAvailabilitySettings(raw = {}) {
+  const source = raw.items && typeof raw.items === 'object' ? raw.items : {};
+  const items = {};
+  for (const [key, definition] of Object.entries(AVAILABILITY_CATALOG)) {
+    const saved = source[key] && typeof source[key] === 'object' ? source[key] : {};
+    const customMessage = typeof saved.message === 'string' ? saved.message.trim().slice(0, 180) : '';
+    items[key] = {
+      key,
+      type: definition.type,
+      label: definition.label,
+      page: definition.page,
+      enabled: saved.enabled !== false,
+      message: customMessage || definition.message,
+    };
+  }
+  return items;
+}
+
+async function readAvailabilitySettings() {
+  const snap = await AVAILABILITY_SETTINGS_REF().get();
+  return normalizeAvailabilitySettings(snap.exists ? snap.data() : {});
+}
+
+app.get('/api/availability', async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  try {
+    const items = await readAvailabilitySettings();
+    return res.json({ success: true, items });
+  } catch (error) {
+    console.error('[Availability] Lecture publique impossible:', error.message);
+    return res.status(503).json({ success: false, error: 'Les informations de disponibilité sont momentanément indisponibles.' });
+  }
+});
+
+
 const MTP_API_URL    = 'https://morethanpanel.com/api/v2';
 const MTP_USD_TO_XAF = 650;
 const MTP_MULTIPLIER = 2.5;
@@ -2728,8 +2776,8 @@ const ASHTECH_CURRENCY_TO_XAF = Object.freeze({ ...SBH_CURRENCY_RATES, CDF: 0.19
 let ashtechCountriesCache = { expiresAt: 0, countries: [] };
 
 function getAshtechApiKey() {
-  const key = process.env['ASTECH-API'];
-  if (!key) throw new Error('La variable ASTECH-API est absente de la configuration serveur.');
+  const key = process.env.ASTECH_API;
+  if (!key) throw new Error('La variable ASTECH_API est absente de la configuration serveur.');
   return key;
 }
 
@@ -4045,6 +4093,50 @@ adminRouter.post('/login', (req, res) => {
 });
 
 adminRouter.use(checkAdminPassword);
+
+adminRouter.get('/availability', async (req, res) => {
+  try {
+    const items = await readAvailabilitySettings();
+    return res.json({ success: true, items });
+  } catch (error) {
+    console.error('[Admin Availability] Lecture impossible:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger les paramètres de disponibilité.' });
+  }
+});
+
+adminRouter.put('/availability', async (req, res) => {
+  try {
+    const key = String(req.body?.key || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(AVAILABILITY_CATALOG, key)) {
+      return res.status(400).json({ success: false, error: 'Élément de disponibilité inconnu.' });
+    }
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({ success: false, error: 'Le statut doit être disponible (true) ou en maintenance (false).' });
+    }
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 180) : '';
+    const ref = AVAILABILITY_SETTINGS_REF();
+    const snap = await ref.get();
+    const current = snap.exists && snap.data()?.items && typeof snap.data().items === 'object' ? snap.data().items : {};
+    const existing = current[key] && typeof current[key] === 'object' ? current[key] : {};
+    const nextItems = {
+      ...current,
+      [key]: {
+        enabled: req.body.enabled,
+        message: message || existing.message || AVAILABILITY_CATALOG[key].message,
+      },
+    };
+    await ref.set({
+      items: nextItems,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedBy: 'admin',
+    }, { merge: true });
+    const items = await readAvailabilitySettings();
+    return res.json({ success: true, items, updatedKey: key });
+  } catch (error) {
+    console.error('[Admin Availability] Enregistrement impossible:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible d’enregistrer ce changement de disponibilité.' });
+  }
+});
 
 adminRouter.get('/ping', (req, res) => res.json({ success: true, message: 'Admin API accessible' }));
 
