@@ -292,6 +292,16 @@ textarea.msg-area:focus{border-color:var(--gold)}
   .cd-metric{padding:14px 14px 14px 0}
   .cd-metric:nth-child(2n){border-right:none;padding-right:0}
 }
+  .availability-list{display:grid;gap:10px}
+  .availability-item{display:grid;grid-template-columns:minmax(170px,1.1fr) minmax(145px,.75fr) minmax(210px,1.3fr) auto;gap:12px;align-items:center;padding:14px;border:1px solid var(--border);border-radius:13px;background:var(--bg-soft)}
+  .availability-item strong{display:block;font-size:.88rem;color:var(--text)}
+  .availability-item small{display:block;color:var(--text-dim);font-size:.72rem;margin-top:4px;overflow-wrap:anywhere}
+  .availability-state{display:flex;align-items:center;gap:8px;font-size:.78rem;font-weight:700}
+  .availability-state input{accent-color:var(--green);width:18px;height:18px}
+  .availability-message{width:100%;min-width:0;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:.77rem}
+  .availability-item .btn{white-space:nowrap}
+  @media(max-width:850px){.availability-item{grid-template-columns:1fr 1fr}.availability-message{grid-column:1/-1}.availability-item .btn{justify-self:end}}
+  @media(max-width:520px){.availability-item{grid-template-columns:1fr}.availability-message{grid-column:auto}.availability-item .btn{justify-self:stretch;width:100%}}
 </style>
 </head>
 <body>
@@ -325,6 +335,7 @@ textarea.msg-area:focus{border-color:var(--gold)}
       <button class="nav-item" data-view="stores" onclick="switchView('stores')"><i class="fas fa-store"></i> Boutiques</button>
       <button class="nav-item" data-view="services" onclick="switchView('services')"><i class="fas fa-layer-group"></i> Services & Prix</button>
       <div class="nav-section">Gestion</div>
+      <button class="nav-item" data-view="availability" onclick="switchView('availability')"><i class="fas fa-toggle-on"></i> Disponibilité & maintenance</button>
       <button class="nav-item" data-view="gifts" onclick="switchView('gifts')"><i class="fas fa-gift"></i> Cadeaux <span class="badge-count" id="navGiftCount" style="display:none;">0</span><span class="badge-late" id="navGiftLateCount" title="En retard (+24h)">0</span></button>
     </nav>
     <div class="sidebar-footer">
@@ -813,6 +824,30 @@ textarea.msg-area:focus{border-color:var(--gold)}
       </div>
     </div>
 
+    <div id="view-availability" class="view" style="display:none;">
+      <div class="top-bar">
+        <div><div class="page-title">Disponibilité & maintenance</div><div class="page-subtitle">Activez ou mettez en maintenance les paiements et les parcours de commande</div></div>
+        <div class="top-actions"><button class="btn btn-outline" onclick="loadAvailabilitySettings(true)"><i class="fas fa-sync-alt"></i> Actualiser</button></div>
+      </div>
+      <section class="section" style="padding-top:0;">
+        <div style="padding:14px 16px;border:1px solid rgba(245,166,35,.22);border-radius:13px;background:rgba(245,166,35,.06);color:var(--text-muted);font-size:.84rem;line-height:1.6;margin-bottom:18px;">
+          <i class="fas fa-info-circle" style="color:var(--gold);"></i>
+          Les options en maintenance restent visibles, grisées et impossibles à sélectionner. Une ouverture directe affiche aussi un écran de maintenance.
+        </div>
+        <div class="availability-group">
+          <div class="section-title" style="font-size:1.05rem;margin-bottom:5px;"><i class="fas fa-wallet" style="color:var(--gold);"></i> Moyens de paiement</div>
+          <div class="section-sub" style="margin-bottom:12px;">Les quatre options du menu Déposer.</div>
+          <div id="availabilityPayments" class="availability-list"><div class="loading">Chargement des paramètres…</div></div>
+        </div>
+        <div class="availability-group" style="margin-top:26px;">
+          <div class="section-title" style="font-size:1.05rem;margin-bottom:5px;"><i class="fas fa-box-open" style="color:var(--gold);"></i> Parcours de commande</div>
+          <div class="section-sub" style="margin-bottom:12px;">Standard, Automatique, Revendeur et Avancée.</div>
+          <div id="availabilityOrders" class="availability-list"><div class="loading">Chargement des paramètres…</div></div>
+        </div>
+        <p id="availabilityUpdatedAt" class="section-sub" style="margin-top:14px;"></p>
+      </section>
+    </div>
+
     <div id="view-gifts" class="view" style="display:none;">
       <div class="top-bar">
         <div><div class="page-title">Cadeaux de bienvenue</div><div class="page-subtitle">Traitement manuel des demandes</div></div>
@@ -1209,6 +1244,88 @@ function updateGiftBadges(pendingCount,lateCount){
 }
 function decrementGiftBadge(by){const b=document.getElementById('navGiftCount');if(!b)return;const cur=Number(b.textContent||0);const nw=Math.max(0,cur-(by||1));if(nw>0){b.textContent=nw;b.style.display='inline-block';}else b.style.display='none';}
 
+
+let availabilityLoaded = false;
+let availabilityLoading = false;
+let availabilityItems = {};
+const AVAILABILITY_GROUPS = {
+  payments: ['payment_card','payment_cameroon','payment_africa','payment_ashtech'],
+  orders: ['order_standard','order_automatic','order_reseller','order_advanced']
+};
+
+function renderAvailabilityGroup(containerId, keys) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  const rows = keys.map(key => availabilityItems[key]).filter(Boolean);
+  if (!rows.length) { container.innerHTML = '<div class="loading">Aucun paramètre reçu.</div>'; return; }
+  container.innerHTML = rows.map(item => {
+    const enabled = item.enabled !== false;
+    const status = enabled ? 'Disponible' : 'En maintenance';
+    const color = enabled ? 'var(--green)' : 'var(--red)';
+    return '<div class="availability-item" data-availability-row="' + escAttr(item.key) + '">' +
+      '<div><strong>' + esc(item.label) + '</strong><small>' + esc(item.page) + '</small></div>' +
+      '<label class="availability-state" style="color:' + color + ';">' +
+      '<input type="checkbox" data-availability-toggle="' + escAttr(item.key) + '" ' + (enabled ? 'checked' : '') + '>' +
+      '<span>' + status + '</span></label>' +
+      '<input class="availability-message" type="text" maxlength="180" data-availability-message="' + escAttr(item.key) + '" value="' + escAttr(item.message || '') + '" placeholder="Message affiché au client">' +
+      '<button class="btn btn-outline btn-sm" type="button" onclick="saveAvailabilityItem(\'' + escAttr(item.key) + '\')"><i class="fas fa-save"></i> Enregistrer</button>' +
+      '</div>';
+  }).join('');
+  container.querySelectorAll('[data-availability-toggle]').forEach(input => {
+    input.addEventListener('change', () => {
+      const label = input.closest('.availability-state');
+      const text = label?.querySelector('span');
+      if (text) text.textContent = input.checked ? 'Disponible' : 'En maintenance';
+      if (label) label.style.color = input.checked ? 'var(--green)' : 'var(--red)';
+    });
+  });
+}
+
+function renderAvailabilitySettings() {
+  renderAvailabilityGroup('availabilityPayments', AVAILABILITY_GROUPS.payments);
+  renderAvailabilityGroup('availabilityOrders', AVAILABILITY_GROUPS.orders);
+  const updated = document.getElementById('availabilityUpdatedAt');
+  if (updated) updated.textContent = 'Les changements sont appliqués après enregistrement et répercutés sur les pages publiques.';
+}
+
+async function loadAvailabilitySettings(force = false) {
+  if (availabilityLoading || (availabilityLoaded && !force)) return;
+  availabilityLoading = true;
+  try {
+    const data = await fetchAdmin('/availability');
+    availabilityItems = data.items || {};
+    availabilityLoaded = true;
+    renderAvailabilitySettings();
+  } catch (error) {
+    showError('Disponibilité : ' + error.message);
+    ['availabilityPayments','availabilityOrders'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '<div class="loading">Impossible de charger : ' + esc(error.message) + '</div>';
+    });
+  } finally {
+    availabilityLoading = false;
+  }
+}
+
+async function saveAvailabilityItem(key) {
+  const item = availabilityItems[key];
+  const row = document.querySelector('[data-availability-row="' + CSS.escape(key) + '"]');
+  if (!item || !row) return;
+  const enabled = !!row.querySelector('[data-availability-toggle]')?.checked;
+  const message = row.querySelector('[data-availability-message]')?.value || '';
+  const button = row.querySelector('button');
+  if (button) { button.disabled = true; button.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Enregistrement'; }
+  try {
+    const data = await fetchAdmin('/availability', { method: 'PUT', body: JSON.stringify({ key, enabled, message }) });
+    availabilityItems = data.items || availabilityItems;
+    renderAvailabilitySettings();
+    showToast(enabled ? item.label + ' est de nouveau disponible.' : item.label + ' est maintenant en maintenance.');
+  } catch (error) {
+    showError('Enregistrement : ' + error.message);
+    if (button) { button.disabled = false; button.innerHTML = '<i class="fas fa-save"></i> Enregistrer'; }
+  }
+}
+
 function switchView(view){
   document.querySelectorAll('.view').forEach(v=>v.style.display='none');
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
@@ -1240,6 +1357,7 @@ function switchView(view){
   else if(view==='orders'){const search=document.getElementById('orderSearch');if(search&&allOrders.length===0)search.value='';if(allOrders.length===0&&!ordersLoading)loadOrders(true);if(!orderSummaryLoaded)loadOrderSummary();}
   else if(view==='customers'){if(allCustomers.length===0&&!customersLoading)loadCustomers(true);}
   else if(view==='stores'){if(allStores.length===0&&!storesLoading)loadStores(true);}
+  else if(view==='availability'){loadAvailabilitySettings();}
 }
 async function forceRefresh(){
   if(Date.now()-lastForceRefreshAt<FORCE_REFRESH_THROTTLE_MS){showToast('Patientez avant de forcer à nouveau.');return;}
