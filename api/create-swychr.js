@@ -16,6 +16,12 @@ module.exports = async function handler(req, res) {
   }
 
   try {
+    const availabilityDoc = await db.collection('platformSettings').doc('availability').get();
+    const availabilityItems = availabilityDoc.exists ? (availabilityDoc.data()?.items || {}) : {};
+    if (availabilityItems.payment_africa?.enabled === false) {
+      return res.status(503).json({ success: false, unavailable: true, error: availabilityItems.payment_africa.message || 'Le paiement Mobile Money international est temporairement en maintenance.' });
+    }
+
     // MODIFICATION ICI : Ajout de storeId pour l'extraction des données
     const { email, userId, username, country, phone, amount, amountXAF, currency, storeId } = req.body;
 
