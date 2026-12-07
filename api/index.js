@@ -240,14 +240,10 @@ app.use(async (req, res, next) => {
       });
     }
   } catch (error) {
-    // Fail closed : une erreur Firestore ne doit pas autoriser un paiement
-    // lorsque l'état réel de maintenance n'a pas pu être confirmé.
-    console.error('[Availability] Contrôle impossible, paiement bloqué par sécurité:', error.message);
-    return res.status(503).json({
-      success: false,
-      unavailable: true,
-      error: 'La disponibilité de ce moyen de paiement ne peut pas être vérifiée. Réessayez dans quelques instants.',
-    });
+    // Une indisponibilité temporaire de Firestore ne doit pas mettre tous les
+    // paiements hors service. Les blocages explicitement enregistrés restent
+    // appliqués lorsque la lecture des réglages fonctionne.
+    console.warn('[Availability] Contrôle API indisponible, poursuite de la requête:', error.message);
   }
   return next();
 });
