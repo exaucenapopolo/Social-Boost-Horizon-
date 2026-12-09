@@ -3,7 +3,7 @@ const cors    = require('cors');
 const admin   = require('firebase-admin');
 const crypto  = require('crypto');
 
-const { sendWelcomeEmail, sendPartnershipEmail, sendAdminUserMessage } = require('./email-service.js');
+const { sendWelcomeEmail, sendPartnershipEmail, sendAdminUserMessage, sendAdminUserMessages } = require('./email-service.js');
 
 const app = express();
 
@@ -192,6 +192,9 @@ function normalizeAvailabilitySettings(raw = {}) {
       page: definition.page,
       enabled: saved.enabled !== false,
       message: customMessage || definition.message,
+      blockedCountries: Array.isArray(saved.blockedCountries) ? [...new Set(saved.blockedCountries.map(code => String(code || '').trim().toUpperCase()).filter(code => /^[A-Z]{2}$/.test(code)))] : [],
+      blockedOperators: saved.blockedOperators && typeof saved.blockedOperators === 'object' ? saved.blockedOperators : {},
+      countryMethods: saved.countryMethods && typeof saved.countryMethods === 'object' ? saved.countryMethods : {},
     };
   }
   return items;
@@ -232,13 +235,13 @@ app.use(async (req, res, next) => {
   try {
     const items = await readAvailabilitySettings();
     const item = items[key];
-    if (item && item.enabled === false) {
-      return res.status(503).json({
-        success: false,
-        unavailable: true,
-        error: item.message || 'Ce service est temporairement en maintenance.',
-      });
-    }
+    if (item && item.enabled === false) return res.status(503).json({ success:false, unavailable:true, error:item.message || 'Ce service est temporairement en maintenance.' });
+    const countryCode=String(req.body?.countryCode||req.body?.country||req.body?.country_code||(key==='payment_cameroon'?'CM':'')).trim().toUpperCase();
+    const operator=String(req.body?.operator||req.body?.paymentMethod||'').trim();
+    if(item&&countryCode&&item.blockedCountries?.includes(countryCode))return res.status(503).json({success:false,unavailable:true,countryUnavailable:true,error:'Ce moyen de paiement est temporairement indisponible dans ce pays.'});
+    if(item&&countryCode&&operator&&Array.isArray(item.blockedOperators?.[countryCode])&&item.blockedOperators[countryCode].includes(operator))return res.status(503).json({success:false,unavailable:true,operatorUnavailable:true,error:'Cet opérateur est temporairement indisponible dans votre pays.'});
+    if(item&&countryCode&&operator&&Array.isArray(item.countryMethods?.[countryCode])&&!item.countryMethods[countryCode].includes(operator))return res.status(503).json({success:false,unavailable:true,error:'Ce moyen de paiement n’est pas activé dans votre pays.'});
+    if(item&&countryCode&&Array.isArray(item.countryMethods?.[countryCode])&&!item.countryMethods[countryCode].length)return res.status(503).json({success:false,unavailable:true,error:'Aucun moyen de paiement n’est activé dans ce pays.'});
   } catch (error) {
     // Une indisponibilité temporaire de Firestore ne doit pas mettre tous les
     // paiements hors service. Les blocages explicitement enregistrés restent
@@ -2268,6 +2271,61 @@ app.post('/api/fapshi-check-status', checkAuth, async (req, res) => {
 });
 
 const NELSIUSPAY_API_URL          = 'https://api.nelsiuspay.com/api/v1';
+
+const NELSIUSPAY_PAYMENT_CONFIG_TTL_MS = 10 * 60 * 1000;
+let nelsiusPaymentConfigCache = { expiresAt: 0, payload: null };
+
+function normalizeNelsiusPaymentConfig(payload) {
+  const root = payload?.data && typeof payload.data === 'object' ? payload.data : (payload || {});
+  const rows = [root.countries, root.payment_config?.countries, root.paymentConfig?.countries, root.data?.countries, payload?.countries, Array.isArray(root) ? root : null].find(Array.isArray) || [];
+  const countries = rows.map(row => ({
+    code: String(row.code || row.country_code || row.iso2 || row.iso || '').trim().toUpperCase(),
+    name: String(row.name || row.country_name || row.label || row.code || '').trim(),
+    currency: String(row.currency || row.currency_code || '').trim().toUpperCase(),
+    operators: Array.isArray(row.operators) ? row.operators.map(op => String(typeof op === 'string' ? op : (op.name || op.label || op.code || '')).trim()).filter(Boolean) : [],
+    methods: Array.isArray(row.payment_methods) ? row.payment_methods.map(value => String(typeof value === 'string' ? value : (value.code || value.id || value.name || '')).trim()).filter(Boolean) : [],
+  })).filter(row => row.code && row.name);
+  const rawMethods = [root.payment_methods, root.methods, root.available_methods, root.data?.payment_methods].find(Array.isArray) || [];
+  const methods = [...new Set(rawMethods.map(value => String(typeof value === 'string' ? value : (value.code || value.id || value.name || '')).trim()).filter(Boolean))];
+  return { countries, methods: methods.length ? methods : [...new Set(countries.flatMap(country => country.methods))] };
+}
+
+async function getNelsiusPaymentConfig(forceRefresh = false) {
+  if (!forceRefresh && nelsiusPaymentConfigCache.payload && nelsiusPaymentConfigCache.expiresAt > Date.now()) return nelsiusPaymentConfigCache.payload;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+  try {
+    const response = await fetch('https://api.nelsiuspay.com/api/v1/public/payment-config', {
+      method: 'GET', cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.message || payload.error || 'Catalogue NelsiusPay indisponible.');
+    const normalized = normalizeNelsiusPaymentConfig(payload);
+    if (!normalized.countries.length) throw new Error('NelsiusPay n’a retourné aucun pays exploitable.');
+    nelsiusPaymentConfigCache = { payload: normalized, expiresAt: Date.now() + NELSIUSPAY_PAYMENT_CONFIG_TTL_MS };
+    return normalized;
+  } finally { clearTimeout(timer); }
+}
+
+app.get('/api/nelsiuspay/payment-config', checkAuth, async (req, res) => {
+  try {
+    const [catalog, settings] = await Promise.all([getNelsiusPaymentConfig(), readAvailabilitySettings()]);
+    const rule = settings.payment_card || {};
+    return res.set('Cache-Control', 'no-store').json({
+      success: true,
+      methods: catalog.methods,
+      countries: catalog.countries.map(country => ({
+        ...country,
+        available: !rule.blockedCountries?.includes(country.code),
+        availableMethods: Array.isArray(rule.countryMethods?.[country.code]) ? rule.countryMethods[country.code] : (country.methods.length ? country.methods : catalog.methods),
+      })),
+    });
+  } catch (error) {
+    console.error('[NelsiusPay] Catalogue des pays:', error.message);
+    return res.status(503).json({ success: false, error: 'Impossible de synchroniser les pays avec NelsiusPay.' });
+  }
+});
+
 const NELSIUSPAY_MIN_AMOUNT_XAF   = 1380;
 const NELSIUSPAY_MAX_AMOUNT_XAF   = 10000000;
 const NELSIUSPAY_FEE_BEARER       = 'customer';
@@ -2375,6 +2433,12 @@ function normalizeNelsiusStatus(providerStatus) {
 app.post('/api/nelsiuspay/checkout', checkAuth, async (req, res) => {
   const uid = req.user.uid;
   const { amount, currency } = req.body;
+  const checkoutCountry=String(req.body?.country||req.body?.countryCode||'CM').trim().toUpperCase();
+  const availabilitySettings=await readAvailabilitySettings().catch(()=>({}));
+  const paymentRule=availabilitySettings.payment_card||{};
+  if(paymentRule.enabled===false||paymentRule.blockedCountries?.includes(checkoutCountry))return res.status(503).json({success:false,unavailable:true,countryUnavailable:true,error:'Le paiement par carte / PayPal est momentanément indisponible dans ce pays.'});
+  const requestedMethods=paymentRule.countryMethods?.[checkoutCountry];
+  if(Array.isArray(requestedMethods)&&!requestedMethods.length)return res.status(503).json({success:false,unavailable:true,error:'Aucun moyen de paiement n’est activé dans ce pays.'});
 
   const requestedAmount = Number(amount);
   if (!amount || isNaN(requestedAmount) || requestedAmount <= 0) {
@@ -2454,6 +2518,8 @@ app.post('/api/nelsiuspay/checkout', checkAuth, async (req, res) => {
     return_url: returnUrl,
     cancel_url: cancelUrl,
     fee_bearer: NELSIUSPAY_FEE_BEARER,
+    default_country: checkoutCountry,
+    ...(Array.isArray(requestedMethods)?{payment_methods:requestedMethods}:{}),
     metadata: {
       product_name: 'Recharge Social Boost Horizon',
       userId: uid,
@@ -2804,7 +2870,7 @@ function sha256Short(str) {
  * Le solde SBH reste en XAF. Le montant net réellement confirmé
  * par AshTech est converti après déduction des frais du partenaire.
  * ───────────────────────────────────────────────────────────── */
-const ASHTECH_API_BASE_URL = String(process.env.ASHTECH_API_BASE_URL || 'https://ashtechpay.com').trim().replace(/\/+$/, '');
+const ASHTECH_API_BASE_URL = String(process.env.ASHTECH_API_BASE_URL || 'https://ashtechpay.top').trim().replace(/\/+$/, '');
 const ASHTECH_MERCHANT_USER_ID = 'ASHTECH63564017';
 const ASHTECH_CURRENCY_TO_XAF = Object.freeze({ ...SBH_CURRENCY_RATES, CDF: 0.195 });
 const ASHTECH_COUNTRIES_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -3103,7 +3169,7 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
   // et webhooks Direct API documentent amount comme montant net après frais.
   const netRaw = providerData?.credited_amount !== undefined && providerData?.credited_amount !== null
     ? providerData.credited_amount
-    : (fallbackNetAmount !== null && fallbackNetAmount !== undefined ? fallbackNetAmount : providerData?.amount);
+    : (fallbackNetAmount !== null && fallbackNetAmount !== undefined ? fallbackNetAmount : null);
   const netAmount = Number(netRaw);
   if (!Number.isFinite(netAmount) || netAmount <= 0) {
     throw new Error('Le montant net après frais est absent de la confirmation AshTech.');
@@ -3168,9 +3234,16 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
 
 app.get('/api/ashtechpay/countries', checkAuth, async (req, res) => {
   try {
-    const countries = await getAshtechCountries(false, true);
-    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    return res.json({ success: true, countries, stale: !!ashtechCountriesCache.stale });
+    const [countries,settings]=await Promise.all([getAshtechCountries(false,true),readAvailabilitySettings()]);
+    const rule=settings.payment_ashtech||{};
+    const decorated=countries.map(country=>{
+      const blockedOperators=Array.isArray(rule.blockedOperators?.[country.code])?rule.blockedOperators[country.code]:[];
+      const selectedOperators=Array.isArray(rule.countryMethods?.[country.code])?rule.countryMethods[country.code]:null;
+      const availableOperators=country.operators.filter(operator=>!blockedOperators.includes(operator)&&(!selectedOperators||selectedOperators.includes(operator)));
+      return {...country,available:!rule.blockedCountries?.includes(country.code),blockedOperators,availableOperators};
+    });
+    res.set('Cache-Control','no-store, no-cache, must-revalidate, private');
+    return res.json({success:true,countries:decorated,stale:!!ashtechCountriesCache.stale});
   } catch (error) {
     console.error('[Payment countries] Chargement impossible:', error.message);
     return res.status(503).json({ success: false, error: error.message || 'Liste des pays momentanément indisponible.' });
@@ -3204,6 +3277,11 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
     return res.status(503).json({ success: false, error: 'Le service de paiement ne peut pas confirmer ce pays actuellement. Réessayez dans quelques instants.' });
   }
   if (!country) return res.status(400).json({ success: false, error: 'Ce pays n’est pas actuellement pris en charge.' });
+  const ashtechSettings=await readAvailabilitySettings();
+  const ashtechRule=ashtechSettings.payment_ashtech||{};
+  if(ashtechRule.enabled===false||ashtechRule.blockedCountries?.includes(countryCode))return res.status(503).json({success:false,unavailable:true,error:'Ce paiement est temporairement indisponible dans votre pays.'});
+  if(Array.isArray(ashtechRule.blockedOperators?.[countryCode])&&ashtechRule.blockedOperators[countryCode].includes(operator))return res.status(503).json({success:false,unavailable:true,error:'Cet opérateur est temporairement indisponible.'});
+  if(Array.isArray(ashtechRule.countryMethods?.[countryCode])&&!ashtechRule.countryMethods[countryCode].includes(operator))return res.status(503).json({success:false,unavailable:true,error:'Cet opérateur n’est pas activé pour ce pays.'});
   if (country.currency !== currency) {
     return res.status(400).json({ success: false, error: 'La devise ne correspond pas au pays sélectionné.' });
   }
@@ -3237,7 +3315,6 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
   try {
     await transRef.set(transactionData);
     const response = await callAshtechPay('/v1/collect', 'POST', {
-      user_id: ASHTECH_MERCHANT_USER_ID,
       amount,
       currency,
       phone,
@@ -3346,7 +3423,6 @@ app.post('/api/ashtechpay/otp', checkAuth, async (req, res) => {
     if (transData.status !== 'OTP_REQUIRED') return res.status(409).json({ success: false, error: 'Cette recharge n’attend pas de code OTP.' });
 
     const response = await callAshtechPay('/v1/collect', 'POST', {
-      user_id: ASHTECH_MERCHANT_USER_ID,
       amount: Number(transData.requestedAmount),
       currency: transData.currency,
       phone: transData.phone,
@@ -4225,6 +4301,43 @@ adminRouter.post('/login', (req, res) => {
 
 adminRouter.use(checkAdminPassword);
 
+
+adminRouter.get('/availability/catalog', async (req, res) => {
+  try {
+    const [ashResult, nelsiusResult] = await Promise.allSettled([getAshtechCountries(false, true), getNelsiusPaymentConfig()]);
+    const ashCountries = ashResult.status === 'fulfilled' ? ashResult.value : [];
+    const nelsius = nelsiusResult.status === 'fulfilled' ? nelsiusResult.value : { countries: [], methods: [] };
+    const accountPeCountries = [
+      {code:'CM',name:'Cameroun',currency:'XAF'},{code:'SN',name:'Sénégal',currency:'XOF'},
+      {code:'CI',name:"Côte d'Ivoire",currency:'XOF'},{code:'BF',name:'Burkina Faso',currency:'XOF'},
+      {code:'ML',name:'Mali',currency:'XOF'},{code:'BJ',name:'Bénin',currency:'XOF'},
+      {code:'TG',name:'Togo',currency:'XOF'},{code:'NE',name:'Niger',currency:'XOF'},
+      {code:'GA',name:'Gabon',currency:'XAF'},{code:'CG',name:'Congo',currency:'XAF'},
+      {code:'CD',name:'RD Congo',currency:'CDF'},{code:'GH',name:'Ghana',currency:'GHS'},
+      {code:'NG',name:'Nigeria',currency:'NGN'},{code:'KE',name:'Kenya',currency:'KES'},
+      {code:'UG',name:'Ouganda',currency:'UGX'},{code:'TZ',name:'Tanzanie',currency:'TZS'},
+      {code:'RW',name:'Rwanda',currency:'RWF'},{code:'ZM',name:'Zambie',currency:'ZMW'}
+    ];
+    return res.set('Cache-Control','no-store').json({
+      success:true,
+      catalogs:{
+        payment_ashtech:{countries:ashCountries,methods:[...new Set(ashCountries.flatMap(country=>country.operators||[]))],source:'AshTech Pay · GET /v1/countries'},
+        payment_card:{countries:nelsius.countries,methods:nelsius.methods,source:'NelsiusPay · GET /api/v1/public/payment-config'},
+        payment_cameroon:{countries:[{code:'CM',name:'Cameroun',currency:'XAF',operators:['MTN Mobile Money','Orange Money']}],methods:['MTN Mobile Money','Orange Money'],source:'Fapshi · Cameroun'},
+        payment_africa:{countries:accountPeCountries,methods:['Swychr / AccountPE'],source:'Swychr / AccountPE · pays du formulaire actuel'}
+      },
+      warnings:[
+        ...(ashResult.status==='rejected'?['Catalogue AshTech temporairement inaccessible.']:[]),
+        ...(nelsiusResult.status==='rejected'?['Catalogue NelsiusPay temporairement inaccessible.']:[]),
+        'AccountPE ne fournit pas de route catalogue dans le connecteur actuel : sa liste reprend les pays déjà configurés sur le formulaire du site.'
+      ]
+    });
+  } catch (error) {
+    console.error('[Admin Availability] Catalogue partenaires:', error.message);
+    return res.status(503).json({success:false,error:'Impossible de charger les catalogues des partenaires.'});
+  }
+});
+
 adminRouter.get('/availability', async (req, res) => {
   try {
     const items = await readAvailabilitySettings();
@@ -4245,6 +4358,12 @@ adminRouter.put('/availability', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Le statut doit être disponible (true) ou en maintenance (false).' });
     }
     const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 180) : '';
+    const blockedCountries=Array.isArray(req.body?.blockedCountries)?[...new Set(req.body.blockedCountries.map(code=>String(code||'').trim().toUpperCase()).filter(code=>/^[A-Z]{2}$/.test(code)))].slice(0,300):[];
+    const operatorInput=req.body?.blockedOperators&&typeof req.body.blockedOperators==='object'?req.body.blockedOperators:{};
+    const methodInput=req.body?.countryMethods&&typeof req.body.countryMethods==='object'?req.body.countryMethods:{};
+    const blockedOperators={},countryMethods={};
+    for(const [countryCode,operators] of Object.entries(operatorInput).slice(0,300)){const code=String(countryCode||'').trim().toUpperCase();if(/^[A-Z]{2}$/.test(code)&&Array.isArray(operators))blockedOperators[code]=[...new Set(operators.map(v=>String(v||'').trim()).filter(Boolean))].slice(0,40);}
+    for(const [countryCode,methods] of Object.entries(methodInput).slice(0,300)){const code=String(countryCode||'').trim().toUpperCase();if(/^[A-Z]{2}$/.test(code)&&Array.isArray(methods))countryMethods[code]=[...new Set(methods.map(v=>String(v||'').trim()).filter(Boolean))].slice(0,40);}
     const ref = AVAILABILITY_SETTINGS_REF();
     const snap = await ref.get();
     const current = snap.exists && snap.data()?.items && typeof snap.data().items === 'object' ? snap.data().items : {};
@@ -4254,6 +4373,9 @@ adminRouter.put('/availability', async (req, res) => {
       [key]: {
         enabled: req.body.enabled,
         message,
+        blockedCountries,
+        blockedOperators,
+        countryMethods,
       },
     };
     await ref.set({
@@ -4269,6 +4391,60 @@ adminRouter.put('/availability', async (req, res) => {
   }
 });
 
+
+function rankAvailabilityEmailRecipients(users, limit) {
+  const activityMs = user => Math.max(
+    Number(user.adminLastOrderAtMs || 0), getTimestampMs(user.adminLastOrderAt),
+    getTimestampMs(user.lastActivityAt), getTimestampMs(user.lastSeenAt),
+    getTimestampMs(user.lastDashboardVisit), getTimestampMs(user.lastSignIn),
+    getTimestampMs(user.lastLoginAt), Number(user._createdAtMs || 0)
+  );
+  return users.filter(user => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(user.email || '').trim()))
+    .map(user => ({
+      id:user.id, name:user.displayName||user.username||user.name||'Client',
+      email:String(user.email).trim(), orders:Number(user.adminOrderCount||user.totalOrders||0),
+      spent:Number(user.adminTotalSpent||user.totalSpent||0), activityMs:activityMs(user)
+    }))
+    .sort((a,b)=>(b.orders-a.orders)||(b.spent-a.spent)||(b.activityMs-a.activityMs))
+    .slice(0,limit);
+}
+
+adminRouter.get('/availability/email-recipients', async (req,res) => {
+  try {
+    const limit=Math.min(100,Math.max(1,Math.floor(Number(req.query.limit)||30)));
+    const users=await getAllUsersSorted(true);
+    const recipients=rankAvailabilityEmailRecipients(users,limit);
+    return res.json({success:true,count:recipients.length,recipients:recipients.map(({id,name,email,orders,spent})=>({id,name,email,orders,spent})),ranking:'Priorité aux clients ayant le plus de commandes, puis aux dépenses et à l’activité récente.'});
+  } catch(error) {
+    console.error('[Admin Availability] Préparation e-mail:',error.message);
+    return res.status(500).json({success:false,error:'Impossible de préparer la liste des destinataires.'});
+  }
+});
+
+adminRouter.post('/availability/send-email', async (req,res) => {
+  try {
+    const requestedIds=Array.isArray(req.body?.recipientIds)?[...new Set(req.body.recipientIds.map(value=>String(value||'').trim()).filter(Boolean))].slice(0,100):[];
+    const limit=Math.min(100,Math.max(1,Math.floor(Number(req.body?.limit)||requestedIds.length)));
+    const subject=String(req.body?.subject||'').trim().slice(0,140);
+    const bodyText=String(req.body?.bodyText||'').trim().slice(0,8000);
+    if(!requestedIds.length||!subject||!bodyText)return res.status(400).json({success:false,error:'Destinataires prévisualisés, objet et contenu du message requis.'});
+    const users=await getAllUsersSorted(true);
+    const ranked=rankAvailabilityEmailRecipients(users,10000);
+    const selectedIds=new Set(requestedIds);
+    const recipients=ranked.filter(user=>selectedIds.has(user.id)).slice(0,limit);
+    if(!recipients.length)return res.status(400).json({success:false,error:'Aucun destinataire sélectionné avec une adresse e-mail valide.'});
+    const result=await sendAdminUserMessages({
+      recipients,subject,bodyText,ctaLabel:'Accéder à mon compte',
+      ctaUrl:'https://socialboosthorizon.com/dashboard.html',
+      previewText:bodyText.split('\n').find(line=>line.trim())||subject
+    });
+    return res.json({success:true,selected:recipients.length,sent:Number(result.sent||0),failed:Number(result.failed||0),failures:(result.failures||[]).slice(0,10),message:Number(result.sent||0)+' e-mail(s) envoyé(s) sur '+recipients.length+'.'});
+  } catch(error) {
+    console.error('[Admin Availability] Envoi e-mail:',error.message);
+    return res.status(500).json({success:false,error:'L’envoi de la campagne e-mail a échoué.'});
+  }
+});
+
 adminRouter.get('/ping', (req, res) => res.json({ success: true, message: 'Admin API accessible' }));
 
 // Objectifs partagés dans Firestore : ils suivent l'administrateur sur tous
@@ -4278,8 +4454,10 @@ const ADMIN_OBJECTIVES_REF = () => db.collection('adminDashboardSettings').doc('
 adminRouter.get('/objectives', async (req, res) => {
   try {
     const snap = await ADMIN_OBJECTIVES_REF().get();
-    const row = snap.exists ? (snap.data() || {}) : {};
-    return res.json({ success: true, goal: row.goal || null, updatedAt: row.updatedAt || null });
+    const row=snap.exists?(snap.data()||{}):{};
+    const goal=row.goal||null;
+    const expired=Boolean(goal?.endDate&&String(goal.endDate)<localDateKey(new Date()));
+    return res.json({success:true,goal:expired?null:goal,expired,archivedGoal:expired?goal:null,updatedAt:row.updatedAt||null});
   } catch (error) {
     console.error('Erreur lecture objectifs administrateur:', error);
     return res.status(500).json({ success: false, error: 'Impossible de récupérer les objectifs enregistrés.' });
@@ -4312,7 +4490,8 @@ adminRouter.put('/objectives', async (req, res) => {
     if (!Object.values(targets).some(value => value > 0)) {
       return res.status(400).json({ success: false, error: 'Saisissez au moins un objectif supérieur à zéro.' });
     }
-    const goal = { version: 1, period, startDate, endDate, targets, updatedAt: new Date().toISOString() };
+    const growthPercent=Math.min(1000,Math.max(0,Number(input.growthPercent)||0));
+    const goal={version:2,period,startDate,endDate,targets,growthPercent,baseline:input.baseline&&typeof input.baseline==='object'?input.baseline:null,updatedAt:new Date().toISOString()};
     await ADMIN_OBJECTIVES_REF().set({ goal, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
     return res.json({ success: true, goal, message: 'Objectifs enregistrés dans Firestore.' });
   } catch (error) {

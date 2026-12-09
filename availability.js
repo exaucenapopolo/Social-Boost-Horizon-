@@ -19,6 +19,8 @@
     style.textContent = [
       '.sbh-maintenance-choice{opacity:.84!important;filter:saturate(.5);cursor:not-allowed!important;position:relative;border:1px solid rgba(248,113,113,.78)!important;background:rgba(127,29,29,.10)!important;box-shadow:inset 3px 0 0 rgba(248,113,113,.65)!important}',
       '.sbh-maintenance-choice .pm-body,.sbh-maintenance-choice .card-content,.sbh-maintenance-choice .modal-option-content,.sbh-maintenance-choice > div:not(.pm-icon){filter:blur(1.35px);opacity:.48}',
+      '.sbh-country-unavailable{opacity:.38!important;filter:grayscale(1)!important;cursor:not-allowed!important;pointer-events:none!important;position:relative}',
+      '.sbh-country-status{display:inline-flex;align-items:center;margin-left:auto;padding:3px 7px;border-radius:20px;background:rgba(153,27,27,.9);color:#fff;font-size:.62rem;font-weight:800}',
       '.sbh-maintenance-choice .sbh-maintenance-badge{position:absolute;right:34px;bottom:8px;z-index:3;display:inline-flex;align-items:center;gap:5px;margin:0;padding:5px 9px;border-radius:30px;background:rgba(153,27,27,.94);border:1px solid rgba(248,113,113,.85);color:#fff;font-size:.68rem;font-weight:800;letter-spacing:.02em;box-shadow:0 3px 12px rgba(0,0,0,.28)}',
       '.sbh-maintenance-overlay{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:22px;background:rgba(5,8,13,.48);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}',
       '.sbh-maintenance-card{width:min(100%,480px);padding:clamp(24px,5vw,38px);border:1px solid rgba(248,113,113,.6);border-radius:22px;background:linear-gradient(145deg,#2b171d,#12171e);box-shadow:0 24px 90px rgba(0,0,0,.65);text-align:center;color:#f4f6f8;font-family:Inter,system-ui,sans-serif}',
@@ -81,7 +83,49 @@
     });
   }
 
-  function applyDashboard(items) {
+  const COUNTRY_PAGE_KEYS = Object.freeze({
+    'paiement-carte':'payment_card','fonds':'payment_cameroon','paid':'payment_africa','ashtechpay':'payment_ashtech'
+  });
+  function applyCountryRestrictions(item) {
+    if(!item)return;
+    const blocked=new Set((item.blockedCountries||[]).map(code=>String(code).toUpperCase()));
+    document.querySelectorAll('#country,#countrySelect').forEach(select=>{
+      Array.from(select.options||[]).forEach(option=>{
+        const code=String(option.value||'').trim().toUpperCase();
+        if(!/^[A-Z]{2}$/.test(code))return;
+        const unavailable=blocked.has(code);
+        if(unavailable){if(!option.dataset.sbhOriginalLabel)option.dataset.sbhOriginalLabel=option.textContent;option.disabled=true;option.textContent=option.dataset.sbhOriginalLabel+' · Indisponible';}
+        else{option.disabled=false;if(option.dataset.sbhOriginalLabel)option.textContent=option.dataset.sbhOriginalLabel;}
+      });
+      if(select.value&&blocked.has(String(select.value).toUpperCase())){
+        const fallback=Array.from(select.options).find(option=>option.value&&!option.disabled);
+        if(fallback)select.value=fallback.value;
+      }
+    });
+    document.querySelectorAll('.country-item[data-code]').forEach(element=>{
+      const unavailable=blocked.has(String(element.dataset.code||'').toUpperCase());
+      element.classList.toggle('sbh-country-unavailable',unavailable);
+      element.dataset.maintenanceEnabled=unavailable?'false':'true';
+      element.setAttribute('aria-disabled',unavailable?'true':'false');
+      element.title=unavailable?'Ce pays est temporairement indisponible pour ce moyen de paiement.':'';
+      let badge=element.querySelector('.sbh-country-status');
+      if(unavailable&&!badge){badge=document.createElement('span');badge.className='sbh-country-status';badge.textContent='Indisponible';element.appendChild(badge);}
+      else if(!unavailable&&badge)badge.remove();
+    });
+  }
+  function observeCountryControls(item) {
+    applyCountryRestrictions(item);
+    if(window.__sbhCountryObserver)window.__sbhCountryObserver.disconnect();
+    window.__sbhCountryObserver=new MutationObserver(()=>applyCountryRestrictions(item));
+    window.__sbhCountryObserver.observe(document.body,{childList:true,subtree:true});
+    document.addEventListener('click',event=>{
+      const blocked=event.target.closest('.country-item[data-maintenance-enabled="false"]');
+      if(!blocked)return;
+      event.preventDefault();event.stopPropagation();event.stopImmediatePropagation();
+    },true);
+  }
+
+  function applyDashboard(items)
     document.querySelectorAll('[data-maintenance-key]').forEach(element => {
       const item = items[element.dataset.maintenanceKey];
       if (!item) return;
@@ -157,6 +201,8 @@
         return;
       }
       applyDashboard(data.items);
+      const paymentKey=COUNTRY_PAGE_KEYS[String(currentPage||'').toLowerCase()];
+      if(paymentKey&&data.items[paymentKey])observeCountryControls(data.items[paymentKey]);
     } catch (error) {
       // Une panne temporaire du service de disponibilité ne signifie pas que
       // tous les moyens sont en maintenance. On conserve l’affichage normal ;

@@ -125,8 +125,7 @@
           </div>
         </div>
 
-        <div id="cdfRateNote" class="rate-note">RDC : 10 000 CDF = 1 950 XAF. Le crédit final est calculé à partir du montant net effectivement confirmé, après frais.</div>
-
+      
         <button type="submit" class="primary" id="payButton"><i class="fas fa-lock"></i><span>Continuer</span></button>
       </form>
 
@@ -280,17 +279,17 @@
           select.innerHTML = '<option value="">Aucun opérateur disponible</option>';
           select.disabled = true;
           $('currencyLabel').textContent = '—';
-          $('cdfRateNote').style.display = 'none';
-          return;
+              return;
         }
         select.disabled = false;
         select.appendChild(new Option('Sélectionnez un opérateur', ''));
-        country.operators.forEach(name => select.appendChild(new Option(name, name)));
+        const visibleOperators=Array.isArray(country.availableOperators)?country.availableOperators:country.operators;
+      const blockedOperators=new Set(country.blockedOperators||[]);
+      visibleOperators.forEach(name=>{const option=new Option(name,name);option.disabled=blockedOperators.has(name);select.appendChild(option);});
         const savedOperator = preferredOperator || readPaymentPreferences().operator || '';
         if (country.operators.includes(savedOperator)) select.value = savedOperator;
         $('currencyLabel').textContent = countryCurrencyLabel(country.currency);
-        $('cdfRateNote').style.display = country.currency === 'CDF' ? 'block' : 'none';
-      }
+        }
 
       async function loadCountries(userData = {}) {
         $('countrySelect').innerHTML = '<option value="">Chargement des pays…</option>';
@@ -299,9 +298,11 @@
         if (!countries.length) throw new Error('Aucun pays de paiement n’est actuellement disponible.');
         $('countrySelect').innerHTML = '';
         $('countrySelect').appendChild(new Option('Sélectionnez votre pays', ''));
-        countries.forEach(row => {
-          const suffix = row.currency ? ' (' + row.currency + ')' : '';
-          $('countrySelect').appendChild(new Option(row.name + suffix, row.code));
+        countries.forEach(row=>{
+          const suffix=row.currency?' ('+row.currency+')':'';
+          const option=new Option(row.name+suffix+(row.available===false?' · Indisponible':''),row.code);
+          option.disabled=row.available===false;
+          $('countrySelect').appendChild(option);
         });
 
         const preferences = readPaymentPreferences();
@@ -312,8 +313,8 @@
         let preferred = locationChanged ? detected : (
           preferences.selectedCountryCode || userData.preferredPaymentCountryCode || profileCountry || detected || 'CM'
         );
-        if (!countries.some(row => row.code === preferred)) {
-          preferred = [detected, profileCountry, 'CM'].find(code => countries.some(row => row.code === code)) || '';
+        if (!countries.some(row => row.code === preferred && row.available !== false)) {
+          preferred = [detected, profileCountry, 'CM'].find(code => countries.some(row => row.code === code && row.available !== false)) || '';
         }
         if (preferred) $('countrySelect').value = preferred;
 
@@ -402,6 +403,12 @@
         pollingTimer = null;
       }
 
+      async function refreshWalletBalance(){
+        if(!currentUser)return;
+        try{const userDoc=await db.collection('users').doc(currentUser.uid).get();if(userDoc.exists){currentUserProfile=userDoc.data()||currentUserProfile||{};$('balanceValue').textContent=Number(currentUserProfile.balance||0).toLocaleString('fr-FR')+' FCFA';}}
+        catch(error){console.warn('[AshTech] Actualisation du solde différée:',error.message);}
+      }
+
       async function checkStatus(showErrors = false) {
         if (!currentReference) return;
         try {
@@ -409,6 +416,7 @@
           if (data.status === 'CONFIRMED') {
             stopPolling();
             showState('CONFIRMED', '', data);
+            await refreshWalletBalance();
           } else if (data.status === 'FAILED') {
             stopPolling();
             showState('FAILED', 'La transaction a été refusée ou a expiré. Aucun crédit n’a été ajouté.');
@@ -435,6 +443,7 @@
 
       function handleCheckoutResult(data) {
         currentReference = data.reference || currentReference;
+        if(data.status==='CONFIRMED'){stopPolling();showState('CONFIRMED','',data);refreshWalletBalance();return;}
         $('stateReference').textContent = currentReference ? 'Référence : ' + currentReference : '';
         if (data.status === 'OTP_REQUIRED') {
           showState('OTP_REQUIRED', data.message, { ussdCode: data.ussdCode });
@@ -561,9 +570,13 @@
         try {
           const userDoc = await db.collection('users').doc(user.uid).get();
           currentUserProfile = userDoc.exists ? (userDoc.data() || {}) : {};
-          if (userDoc.exists) {
-            $('balanceValue').textContent = Number(currentUserProfile.balance || 0).toLocaleString('fr-FR') + ' FCFA';
-          }
+          if (userDoc.exists) $('balanceValue').textContent = Number(currentUserProfile.balance || 0).toLocaleString('fr-FR') + ' FCFA';
+          if(window.__sbhBalanceUnsubscribe)window.__sbhBalanceUnsubscribe();
+          window.__sbhBalanceUnsubscribe=db.collection('users').doc(user.uid).onSnapshot(snapshot=>{
+            if(!snapshot.exists)return;
+            currentUserProfile=snapshot.data()||{};
+            $('balanceValue').textContent=Number(currentUserProfile.balance||0).toLocaleString('fr-FR')+' FCFA';
+          },error=>console.warn('[AshTech] Solde temps réel indisponible:',error.message));
           const preferences = readPaymentPreferences();
           $('phoneInput').value = currentUserProfile.paymentPhone || currentUserProfile.phone || preferences.phone || '';
           $('amountInput').value = preferences.amount || '';

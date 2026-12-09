@@ -18,9 +18,11 @@ module.exports = async function handler(req, res) {
   try {
     const availabilityDoc = await db.collection('platformSettings').doc('availability').get();
     const availabilityItems = availabilityDoc.exists ? (availabilityDoc.data()?.items || {}) : {};
-    if (availabilityItems.payment_africa?.enabled === false) {
-      return res.status(503).json({ success: false, unavailable: true, error: availabilityItems.payment_africa.message || 'Le paiement Mobile Money international est temporairement en maintenance.' });
-    }
+    const paymentRule=availabilityItems.payment_africa||{};
+    if(paymentRule.enabled===false)return res.status(503).json({success:false,unavailable:true,error:paymentRule.message||'Le paiement Mobile Money international est temporairement en maintenance.'});
+    const requestedCountry=String(req.body?.country||'').trim().toUpperCase();
+    if(requestedCountry&&Array.isArray(paymentRule.blockedCountries)&&paymentRule.blockedCountries.includes(requestedCountry))return res.status(503).json({success:false,unavailable:true,countryUnavailable:true,error:'Le paiement Mobile Money est temporairement indisponible dans ce pays.'});
+    if(requestedCountry&&Array.isArray(paymentRule.countryMethods?.[requestedCountry])&&!paymentRule.countryMethods[requestedCountry].length)return res.status(503).json({success:false,unavailable:true,error:'Aucun moyen de paiement n’est activé dans ce pays.'});
 
     // MODIFICATION ICI : Ajout de storeId pour l'extraction des données
     const { email, userId, username, country, phone, amount, amountXAF, currency, storeId } = req.body;

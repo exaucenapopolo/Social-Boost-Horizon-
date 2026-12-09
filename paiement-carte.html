@@ -1256,6 +1256,7 @@
     let userData = null;
     let selectedCountry = null;
     let selectedCurrency = 'XAF';
+    let blockedNelsiusCountries = new Set();
     let currentReference = null;
     let pollingTimers = [];
     let isProcessing = false;
@@ -1373,7 +1374,8 @@
 
       list.innerHTML = filtered.map(c => {
         const selected = selectedCountry && selectedCountry.code === c.code;
-        return `<div class="country-item${selected ? ' selected' : ''}" data-code="${c.code}">
+        const unavailable = blockedNelsiusCountries.has(c.code);
+        return `<div class="country-item${selected ? ' selected' : ''}${unavailable ? ' sbh-country-unavailable' : ''}" data-code="${c.code}" aria-disabled="${unavailable ? 'true' : 'false'}">
           <span class="flag">${flagFromCode(c.code)}</span>
           <span class="name">${c.name}</span>
           <span class="code">${c.currency}</span>
@@ -1382,6 +1384,18 @@
     }
 
     // ═══════════ RENDU LISTE DEVISES ═══════════
+    async function loadNelsiusCountryAvailability(){
+      try{
+        const token=await currentUser.getIdToken();
+        const response=await fetch(`${BACKEND_URL}/api/nelsiuspay/payment-config`,{method:'GET',cache:'no-store',headers:{Authorization:'Bearer '+token,Accept:'application/json'}});
+        const data=await response.json().catch(()=>({}));
+        if(!response.ok||data.success===false)throw new Error(data.error||'Catalogue indisponible.');
+        blockedNelsiusCountries=new Set((data.countries||[]).filter(row=>row.available===false).map(row=>String(row.code).toUpperCase()));
+        if(selectedCountry&&blockedNelsiusCountries.has(selectedCountry.code))selectedCountry=null;
+        renderCountryList($('countrySearch').value);
+      }catch(error){console.warn('[NelsiusPay] Pays indisponibles non synchronisés:',error.message);}
+    }
+
     function renderCurrencySelect() {
       const sel = $('currencySelect');
       const africanXAF = ['XAF','XOF','CDF','GHS','NGN','KES','UGX','TZS','RWF','ZMW','AOA','MZN'];
@@ -1490,13 +1504,14 @@
           userData = snap.data();
 
           loadPreferences();
+          await loadNelsiusCountryAvailability();
 
           // 1️⃣ Si pas de pays en localStorage → détection IP
           if (!selectedCountry) {
             const ipCountry = await detectCountryByIP();
             if (ipCountry) {
               const found = COUNTRIES.find(c => c.code === ipCountry);
-              if (found) {
+              if (found && !blockedNelsiusCountries.has(found.code)) {
                 selectedCountry = found;
                 if (CURRENCIES[found.currency]) {
                   selectedCurrency = found.currency;
@@ -1519,13 +1534,13 @@
             const code = countryMap[userCountryCode];
             if (code) {
               const found = COUNTRIES.find(c => c.code === code);
-              if (found) selectedCountry = found;
+              if (found && !blockedNelsiusCountries.has(found.code)) selectedCountry = found;
             }
           }
 
           // 3️⃣ Fallback : Cameroun
           if (!selectedCountry) {
-            selectedCountry = COUNTRIES.find(c => c.code === 'CM') || COUNTRIES[0];
+            selectedCountry = COUNTRIES.find(c => c.code === 'CM' && !blockedNelsiusCountries.has(c.code)) || COUNTRIES.find(c => !blockedNelsiusCountries.has(c.code)) || COUNTRIES[0];
           }
 
           // Devise : si pas dans localStorage, prendre celle du pays
@@ -1638,6 +1653,7 @@
       const item = e.target.closest('.country-item');
       if (!item) return;
       const code = item.dataset.code;
+      if(blockedNelsiusCountries.has(String(code||'').toUpperCase())){showToast('Ce pays est temporairement indisponible pour ce moyen de paiement.','error');return;}
       const country = COUNTRIES.find(c => c.code === code);
       if (!country) return;
 

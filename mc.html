@@ -293,8 +293,18 @@ textarea.msg-area:focus{border-color:var(--gold)}
   .cd-metric:nth-child(2n){border-right:none;padding-right:0}
 }
   .availability-list{display:grid;gap:10px}
-  .availability-item{display:grid;grid-template-columns:minmax(170px,1.1fr) minmax(145px,.75fr) minmax(210px,1.3fr) auto;gap:12px;align-items:center;padding:14px;border:1px solid var(--border);border-radius:13px;background:var(--bg-soft)}
+  .availability-item{display:grid;grid-template-columns:1fr;gap:12px;align-items:start;padding:14px;border:1px solid var(--border);border-radius:13px;background:var(--bg-soft)}
   .availability-item strong{display:block;font-size:.88rem;color:var(--text)}
+  .availability-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;grid-column:1/-1}
+  .availability-country-settings,.availability-method-settings{grid-column:1/-1;display:grid;gap:7px}
+  .availability-country-settings label,.availability-method-settings label{font-size:.74rem;color:var(--text-muted);font-weight:700}
+  .availability-country-settings select,.availability-method-settings select{width:100%;min-height:42px;padding:8px;background:var(--bg);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font:inherit}
+  .availability-method-options{display:flex;flex-wrap:wrap;gap:8px}
+  .availability-method-options label{display:inline-flex;align-items:center;gap:5px;padding:6px 9px;border:1px solid var(--border);border-radius:7px;font-weight:500}
+  .availability-method-options input{accent-color:var(--gold)}
+  .availability-email-result{margin:12px 0;padding:12px;background:var(--bg-soft);border:1px solid var(--border);border-radius:9px;font-size:.8rem;line-height:1.55}
+  .availability-email-recipient-list{max-height:160px;overflow:auto;margin-top:8px;color:var(--text-muted)}
+  .availability-email-recipient-list div{padding:4px 0;border-bottom:1px solid var(--border)}
   .availability-item small{display:block;color:var(--text-dim);font-size:.72rem;margin-top:4px;overflow-wrap:anywhere}
   .availability-state{display:flex;align-items:center;gap:8px;font-size:.78rem;font-weight:700}
   .availability-state input{accent-color:var(--green);width:18px;height:18px}
@@ -1008,7 +1018,7 @@ textarea.msg-area:focus{border-color:var(--gold)}
     <div class="modal-body">
       <p style="font-size:.84rem;color:var(--text-muted);margin-bottom:18px;line-height:1.55;">Choisis la période à piloter. Les objectifs sont enregistrés dans Firestore et synchronisés sur tes appareils. Une copie locale accélère simplement l'affichage.</p>
       <label class="preview-label" for="objectivePeriodSelect">Période de l'objectif</label>
-      <select id="objectivePeriodSelect" class="modal-select" onchange="updateObjectivePeriodInputs()">
+      <select id="objectivePeriodSelect" class="modal-select" onchange="updateObjectivePeriodInputs();loadObjectiveBaselineForPeriod()">
         <option value="today">Aujourd'hui</option>
         <option value="tomorrow">Demain</option>
         <option value="next3days">Les 3 prochains jours</option>
@@ -1024,6 +1034,9 @@ textarea.msg-area:focus{border-color:var(--gold)}
           <div class="filter-group"><label>Au</label><input type="date" id="objectiveDateEnd"></div>
         </div>
       </div>
+      <label class="preview-label" for="objectiveGrowthPercent"><i class="fas fa-arrow-trend-up"></i> Progression souhaitée par rapport à la période précédente (%)</label>
+      <input type="number" id="objectiveGrowthPercent" min="0" max="1000" step="1" value="10" class="modal-select" oninput="applyObjectiveGrowthToTargets()" placeholder="Ex. 10">
+      <div id="objectiveBaselineSummary" class="section-sub" style="margin:8px 0 16px;">Chargement des résultats de la période précédente…</div>
       <label class="preview-label" for="objOrdersInput"><i class="fas fa-shopping-cart"></i> Nombre de commandes</label>
       <input type="number" id="objOrdersInput" min="0" step="1" class="modal-select" placeholder="Ex : 50">
       <label class="preview-label" for="objSalesInput"><i class="fas fa-coins"></i> Ventes nettes (FCFA)</label>
@@ -1039,6 +1052,25 @@ textarea.msg-area:focus{border-color:var(--gold)}
       <button class="btn btn-outline" onclick="resetObjectives()"><i class="fas fa-trash-alt"></i> Supprimer l'objectif</button>
       <button class="btn btn-gold" onclick="saveObjectives()"><i class="fas fa-check"></i> Enregistrer</button>
     </div>
+  </div>
+</div>
+
+
+<div id="availabilityEmailModal" class="modal-overlay" onclick="if(event.target===this)closeAvailabilityEmailModal()">
+  <div class="modal" style="max-width:720px;">
+    <div class="modal-header"><h3><i class="fas fa-envelope"></i> Informer les clients par e-mail</h3><button class="modal-close" onclick="closeAvailabilityEmailModal()">&times;</button></div>
+    <div class="modal-body">
+      <p class="section-sub">L’envoi n’est jamais automatique : modifiez le message, prévisualisez les clients et validez l’envoi.</p>
+      <label class="preview-label" for="availabilityEmailLimit">Nombre de destinataires (maximum 100)</label>
+      <input id="availabilityEmailLimit" type="number" min="1" max="100" step="1" value="30" class="modal-select">
+      <button class="btn btn-outline btn-sm" type="button" onclick="previewAvailabilityEmailRecipients()"><i class="fas fa-users"></i> Prévisualiser les destinataires</button>
+      <div id="availabilityEmailRecipientsResult" class="availability-email-result">Les clients ayant le plus de commandes et l’activité la plus récente seront prioritaires.</div>
+      <label class="preview-label" for="availabilityEmailSubject">Objet de l’e-mail</label>
+      <input id="availabilityEmailSubject" type="text" maxlength="140" class="modal-select">
+      <label class="preview-label" for="availabilityEmailBody">Message modifiable avant envoi</label>
+      <textarea id="availabilityEmailBody" class="modal-select" rows="9" style="resize:vertical;min-height:180px;"></textarea>
+    </div>
+    <div class="modal-footer"><button class="btn btn-outline" onclick="closeAvailabilityEmailModal()">Ne pas envoyer</button><button class="btn btn-gold" id="availabilityEmailSendButton" onclick="sendAvailabilityEmailCampaign()"><i class="fas fa-paper-plane"></i> Confirmer et envoyer</button></div>
   </div>
 </div>
 
@@ -1067,6 +1099,7 @@ let topUsersLoading = false;
 let lastTopUsers = [];
 let objectivesServerLoaded = false;
 let objectivesServerLoading = false;
+let objectivePreviousBaseline = null;
 let lastTopUsersPeriod = null;
 let financialsLoaded = false;
 let financialsLoadedAt = 0;
@@ -1248,37 +1281,59 @@ function decrementGiftBadge(by){const b=document.getElementById('navGiftCount');
 let availabilityLoaded = false;
 let availabilityLoading = false;
 let availabilityItems = {};
+let availabilityCatalog = {};
+let availabilityEmailRecipients = [];
 const AVAILABILITY_GROUPS = {
   payments: ['payment_ashtech','payment_card','payment_cameroon','payment_africa'],
   orders: ['order_standard','order_automatic','order_reseller','order_advanced']
 };
 
 function renderAvailabilityGroup(containerId, keys) {
-  const container = document.getElementById(containerId);
-  if (!container) return;
-  const rows = keys.map(key => availabilityItems[key]).filter(Boolean);
-  if (!rows.length) { container.innerHTML = '<div class="loading">Aucun paramètre reçu.</div>'; return; }
-  container.innerHTML = rows.map(item => {
-    const enabled = item.enabled !== false;
-    const status = enabled ? 'Disponible' : 'En maintenance';
-    const color = enabled ? 'var(--green)' : 'var(--red)';
-    return '<div class="availability-item" data-availability-row="' + escAttr(item.key) + '">' +
-      '<div><strong>' + esc(item.label) + '</strong><small>' + esc(item.page) + '</small></div>' +
-      '<label class="availability-state" style="color:' + color + ';">' +
-      '<input type="checkbox" data-availability-toggle="' + escAttr(item.key) + '" ' + (enabled ? 'checked' : '') + '>' +
-      '<span>' + status + '</span></label>' +
-      '<input class="availability-message" type="text" maxlength="180" data-availability-message="' + escAttr(item.key) + '" value="' + escAttr(item.message || '') + '" placeholder="Message affiché au client">' +
-      '<button class="btn btn-outline btn-sm" type="button" onclick="saveAvailabilityItem(\'' + escAttr(item.key) + '\')"><i class="fas fa-save"></i> Enregistrer</button>' +
-      '</div>';
+  const container=document.getElementById(containerId);if(!container)return;
+  const rows=keys.map(key=>availabilityItems[key]).filter(Boolean);
+  if(!rows.length){container.innerHTML='<div class="loading">Aucun paramètre reçu.</div>';return;}
+  container.innerHTML=rows.map(item=>{
+    const enabled=item.enabled!==false,status=enabled?'Disponible':'En maintenance',color=enabled?'var(--green)':'var(--red)';
+    const catalog=availabilityCatalog[item.key]||{countries:[],methods:[]},blocked=new Set(item.blockedCountries||[]);
+    const countries=(catalog.countries||[]).map(country=>{
+      const code=String(country.code||'').toUpperCase();
+      return '<option value="'+escAttr(code)+'" '+(blocked.has(code)?'selected':'')+'>'+esc(country.name||code)+' ('+esc(code)+')</option>';
+    }).join('');
+    const methodCountries=(catalog.countries||[]).map(country=>'<option value="'+escAttr(country.code)+'">'+esc(country.name||country.code)+' ('+esc(country.code)+')</option>').join('');
+    return '<div class="availability-item" data-availability-row="'+escAttr(item.key)+'">'+
+      '<div class="availability-heading"><div><strong>'+esc(item.label)+'</strong><small>'+esc(item.page)+'</small></div>'+
+      '<label class="availability-state" style="color:'+color+';"><input type="checkbox" data-availability-toggle="'+escAttr(item.key)+'" '+(enabled?'checked':'')+'><span>'+status+'</span></label></div>'+
+      '<input class="availability-message" type="text" maxlength="180" data-availability-message="'+escAttr(item.key)+'" value="'+escAttr(item.message||'')+'" placeholder="Message affiché au client">'+
+      '<div class="availability-country-settings"><label>Pays indisponibles (sélection multiple)</label><select multiple size="5" data-availability-blocked-countries>'+countries+'</select><small>Les pays restent visibles sur le site, mais apparaissent grisés et ne peuvent pas être sélectionnés.</small></div>'+
+      '<div class="availability-method-settings"><label>Moyens de paiement autorisés par pays</label><select data-availability-method-country>'+methodCountries+'</select><div class="availability-method-options" data-availability-method-options></div><small>Le catalogue est synchronisé avec le partenaire lorsqu’il expose cette information.</small></div>'+
+      '<button class="btn btn-outline btn-sm" type="button" onclick="saveAvailabilityItem(\''+escAttr(item.key)+'\')"><i class="fas fa-save"></i> Enregistrer</button></div>';
   }).join('');
-  container.querySelectorAll('[data-availability-toggle]').forEach(input => {
-    input.addEventListener('change', () => {
-      const label = input.closest('.availability-state');
-      const text = label?.querySelector('span');
-      if (text) text.textContent = input.checked ? 'Disponible' : 'En maintenance';
-      if (label) label.style.color = input.checked ? 'var(--green)' : 'var(--red)';
-    });
+  container.querySelectorAll('[data-availability-method-country]').forEach(select=>{
+    const row=select.closest('[data-availability-row]'),render=()=>renderAvailabilityMethodOptions(row,select.value);
+    select.addEventListener('change',render);render();
   });
+  container.querySelectorAll('[data-availability-toggle]').forEach(input=>input.addEventListener('change',()=>{
+    const label=input.closest('.availability-state'),text=label?.querySelector('span');
+    if(text)text.textContent=input.checked?'Disponible':'En maintenance';
+    if(label)label.style.color=input.checked?'var(--green)':'var(--red)';
+  }));
+}
+function availabilityMethodLabel(value){
+  const labels={orange_money:'Orange Money',mtn_money:'MTN Money',wave:'Wave',moov_money:'Moov Money',airtel_money:'Airtel Money',card:'Carte bancaire',paypal:'PayPal',crypto:'Cryptomonnaie','Swychr / AccountPE':'Swychr / AccountPE'};
+  return labels[value]||value;
+}
+function renderAvailabilityMethodOptions(row,countryCode){
+  const target=row?.querySelector('[data-availability-method-options]');if(!target)return;
+  const key=row.dataset.availabilityRow,item=availabilityItems[key]||{},catalog=availabilityCatalog[key]||{};
+  const country=(catalog.countries||[]).find(entry=>entry.code===countryCode);
+  let options=[];
+  if(key==='payment_ashtech')options=country?.operators||[];
+  else if(key==='payment_card')options=country?.methods?.length?country.methods:(catalog.methods||[]);
+  else if(key==='payment_cameroon')options=catalog.methods||[];
+  else options=catalog.methods||[];
+  if(!options.length){target.innerHTML='<small>Aucun moyen de paiement distinct fourni par le partenaire pour ce pays.</small>';return;}
+  const stored=item.countryMethods?.[countryCode],selected=Array.isArray(stored)?new Set(stored):new Set(options);
+  target.innerHTML=options.map(method=>'<label><input type="checkbox" data-availability-method="'+escAttr(method)+'" '+(selected.has(method)?'checked':'')+'> '+esc(availabilityMethodLabel(method))+'</label>').join('');
 }
 
 function renderAvailabilitySettings() {
@@ -1292,9 +1347,10 @@ async function loadAvailabilitySettings(force = false) {
   if (availabilityLoading || (availabilityLoaded && !force)) return;
   availabilityLoading = true;
   try {
-    const data = await fetchAdmin('/availability');
-    availabilityItems = data.items || {};
-    availabilityLoaded = true;
+    const data=await fetchAdmin('/availability');
+    availabilityItems=data.items||{};
+    try{const catalog=await fetchAdmin('/availability/catalog');availabilityCatalog=catalog.catalogs||{};}catch(catalogError){availabilityCatalog={};console.warn('Catalogues partenaires indisponibles:',catalogError.message);}
+    availabilityLoaded=true;
     renderAvailabilitySettings();
   } catch (error) {
     showError('Disponibilité : ' + error.message);
@@ -1307,23 +1363,84 @@ async function loadAvailabilitySettings(force = false) {
   }
 }
 
-async function saveAvailabilityItem(key) {
-  const item = availabilityItems[key];
-  const row = document.querySelector('[data-availability-row="' + CSS.escape(key) + '"]');
-  if (!item || !row) return;
-  const enabled = !!row.querySelector('[data-availability-toggle]')?.checked;
-  const message = row.querySelector('[data-availability-message]')?.value || '';
-  const button = row.querySelector('button');
-  if (button) { button.disabled = true; button.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Enregistrement'; }
-  try {
-    const data = await fetchAdmin('/availability', { method: 'PUT', body: JSON.stringify({ key, enabled, message }) });
-    availabilityItems = data.items || availabilityItems;
-    renderAvailabilitySettings();
-    showToast(enabled ? item.label + ' est de nouveau disponible.' : item.label + ' est maintenant en maintenance.');
-  } catch (error) {
-    showError('Enregistrement : ' + error.message);
-    if (button) { button.disabled = false; button.innerHTML = '<i class="fas fa-save"></i> Enregistrer'; }
+async function saveAvailabilityItem(key){
+  const item=availabilityItems[key],row=document.querySelector('[data-availability-row="'+CSS.escape(key)+'"]');
+  if(!item||!row)return;
+  const enabled=!!row.querySelector('[data-availability-toggle]')?.checked;
+  const message=row.querySelector('[data-availability-message]')?.value||'';
+  const blockedCountries=Array.from(row.querySelector('[data-availability-blocked-countries]')?.selectedOptions||[]).map(option=>option.value);
+  const methodCountry=row.querySelector('[data-availability-method-country]')?.value||'';
+  const countryMethods={...(item.countryMethods||{})},blockedOperators={...(item.blockedOperators||{})};
+  if(methodCountry){
+    const selected=Array.from(row.querySelectorAll('[data-availability-method]:checked')).map(input=>input.dataset.availabilityMethod);
+    countryMethods[methodCountry]=selected;
+    const catalog=availabilityCatalog[key]||{},country=(catalog.countries||[]).find(entry=>entry.code===methodCountry);
+    const all=(key==='payment_ashtech'?(country?.operators||[]):(country?.methods?.length?country.methods:(catalog.methods||[])));
+    if(all.length)blockedOperators[methodCountry]=all.filter(method=>!selected.includes(method));
   }
+  const oldBlocked=new Set(item.blockedCountries||[]);
+  const newlyBlocked=blockedCountries.filter(code=>!oldBlocked.has(code));
+  let methodRemoved=false;
+  if(methodCountry){
+    const catalog=availabilityCatalog[key]||{},country=(catalog.countries||[]).find(entry=>entry.code===methodCountry);
+    const all=(key==='payment_ashtech'?(country?.operators||[]):(country?.methods?.length?country.methods:(catalog.methods||[])));
+    const previous=Array.isArray(item.countryMethods?.[methodCountry])?item.countryMethods[methodCountry]:all;
+    const current=countryMethods[methodCountry]||[];
+    methodRemoved=previous.some(method=>!current.includes(method));
+  }
+  const offerEmail=!enabled||newlyBlocked.length>0||methodRemoved;
+  const button=row.querySelector('button');
+  if(button){button.disabled=true;button.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Enregistrement';}
+  try{
+    const data=await fetchAdmin('/availability',{method:'PUT',body:JSON.stringify({key,enabled,message,blockedCountries,blockedOperators,countryMethods})});
+    availabilityItems=data.items||availabilityItems;
+    renderAvailabilitySettings();
+    showToast(enabled?item.label+' a été mis à jour.':item.label+' est maintenant en maintenance.');
+    if(offerEmail)openAvailabilityEmailModal(item,{key,countryCodes:newlyBlocked,enabled,message});
+  }catch(error){
+    showError('Enregistrement : '+error.message);
+    if(button){button.disabled=false;button.innerHTML='<i class="fas fa-save"></i> Enregistrer';}
+  }
+}
+
+
+function openAvailabilityEmailModal(item,change){
+  const names=(change.countryCodes||[]).map(code=>(availabilityCatalog[change.key]?.countries||[]).find(row=>row.code===code)?.name||code);
+  const reason=change.enabled===false?'ce service est temporairement indisponible':(names.length?'le paiement est indisponible dans '+names.join(', '):'certains moyens de paiement ont été désactivés');
+  document.getElementById('availabilityEmailSubject').value='Information importante concernant '+item.label;
+  document.getElementById('availabilityEmailBody').value='Bonjour,\n\nNous souhaitons vous informer que '+item.label+' : '+reason+'.\n\n'+(change.message||item.message||'Notre équipe travaille au rétablissement du service.')+'\n\nVous pouvez consulter les autres moyens disponibles depuis votre compte Social Boost Horizon.\n\nMerci pour votre confiance.\nL’équipe Social Boost Horizon';
+  document.getElementById('availabilityEmailLimit').value='30';
+  availabilityEmailRecipients=[];
+  document.getElementById('availabilityEmailRecipientsResult').textContent='Prévisualisez les destinataires : les clients les plus actifs seront prioritaires.';
+  document.getElementById('availabilityEmailModal').classList.add('active');
+}
+function closeAvailabilityEmailModal(){document.getElementById('availabilityEmailModal').classList.remove('active');}
+async function previewAvailabilityEmailRecipients(){
+  const limit=Math.min(100,Math.max(1,Number(document.getElementById('availabilityEmailLimit').value)||1));
+  const result=document.getElementById('availabilityEmailRecipientsResult');
+  result.innerHTML='<div class="loading">Classement des clients les plus actifs…</div>';
+  try{
+    const data=await fetchAdmin('/availability/email-recipients?limit='+limit);
+    availabilityEmailRecipients=data.recipients||[];
+    result.innerHTML='<strong>'+data.count+' destinataire(s) sélectionné(s).</strong><small>'+esc(data.ranking||'')+'</small><div class="availability-email-recipient-list">'+availabilityEmailRecipients.slice(0,12).map(user=>'<div>'+esc(user.name)+' · '+esc(user.email)+' · '+Number(user.orders||0)+' commande(s)</div>').join('')+(availabilityEmailRecipients.length>12?'<small>Et '+(availabilityEmailRecipients.length-12)+' autre(s)…</small>':'')+'</div>';
+  }catch(error){result.innerHTML='<span class="error-msg" style="display:block;">'+esc(error.message)+'</span>';}
+}
+async function sendAvailabilityEmailCampaign(){
+  const limit=Math.min(100,Math.max(1,Number(document.getElementById('availabilityEmailLimit').value)||1));
+  const subject=document.getElementById('availabilityEmailSubject').value.trim();
+  const bodyText=document.getElementById('availabilityEmailBody').value.trim();
+  const button=document.getElementById('availabilityEmailSendButton');
+  if(!subject||!bodyText){showError('Saisissez l’objet et le contenu de l’e-mail.');return;}
+  if(!availabilityEmailRecipients.length){showError('Prévisualisez d’abord les destinataires.');return;}
+  if(!confirm('Confirmer l’envoi à '+Math.min(limit,availabilityEmailRecipients.length)+' utilisateur(s) ?'))return;
+  button.disabled=true;button.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Envoi…';
+  try{
+    const data=await fetchAdmin('/availability/send-email',{method:'POST',body:JSON.stringify({limit,recipientIds:availabilityEmailRecipients.slice(0,limit).map(user=>user.id),subject,bodyText})});
+    showToast(data.message||'Campagne e-mail traitée.');
+    document.getElementById('availabilityEmailRecipientsResult').innerHTML='<strong>'+data.sent+' e-mail(s) envoyé(s).</strong>'+(data.failed?' '+data.failed+' échec(s).':'');
+    closeAvailabilityEmailModal();
+  }catch(error){showError('Envoi de la campagne : '+error.message);}
+  finally{button.disabled=false;button.innerHTML='<i class="fas fa-paper-plane"></i> Confirmer et envoyer';}
 }
 
 function switchView(view){
@@ -1567,7 +1684,9 @@ async function loadObjectivesFromServer(force=false){
   objectivesServerLoading=true;
   try{
     const d=await fetchAdmin('/objectives');
-    if(d.goal){
+    if(d.expired){
+      localStorage.removeItem(OBJECTIVES_KEY);
+    }else if(d.goal){
       saveStoredObjectives(d.goal);
     }else{
       const localGoal=getStoredObjectives();
@@ -1609,38 +1728,92 @@ function updateObjectivePeriodInputs(){
   }
 }
 function renderObjectives(){loadObjectiveProgress();}
+function objectiveMonthBounds(){return getObjectiveBounds('month');}
+function objectivePreviousBounds(){
+  const period=document.getElementById('objectivePeriodSelect')?.value||'month';
+  const bounds=period==='custom'?{start:document.getElementById('objectiveDateStart').value,end:document.getElementById('objectiveDateEnd').value}:getObjectiveBounds(period);
+  if(!bounds.start||!bounds.end)return null;
+  if(period==='month'){
+    const start=new Date(bounds.start+'T00:00:00');
+    return {start:localDateInput(new Date(start.getFullYear(),start.getMonth()-1,1)),end:localDateInput(new Date(start.getFullYear(),start.getMonth(),0))};
+  }
+  if(period==='year'){
+    const start=new Date(bounds.start+'T00:00:00');
+    return {start:localDateInput(new Date(start.getFullYear()-1,0,1)),end:localDateInput(new Date(start.getFullYear()-1,11,31))};
+  }
+  const start=new Date(bounds.start+'T00:00:00'),end=new Date(bounds.end+'T00:00:00');
+  const endExclusive=new Date(end.getFullYear(),end.getMonth(),end.getDate()+1);
+  const duration=endExclusive.getTime()-start.getTime();
+  return {start:localDateInput(new Date(start.getTime()-duration)),end:localDateInput(new Date(start.getTime()-86400000))};
+}
+function applyObjectiveGrowthToTargets(){
+  if(!objectivePreviousBaseline)return;
+  const growth=Math.min(1000,Math.max(0,Number(document.getElementById('objectiveGrowthPercent')?.value)||0));
+  const fields={orders:'objOrdersInput',sales:'objSalesInput',profit:'objProfitInput',newUsers:'objUsersInput',visits:'objVisitsInput'};
+  Object.entries(fields).forEach(([key,id])=>{
+    const input=document.getElementById(id),base=Number(objectivePreviousBaseline[key]||0);
+    if(input&&base>0)input.value=String(Math.ceil(base*(1+growth/100)));
+  });
+  const b=objectivePreviousBaseline,summary=document.getElementById('objectiveBaselineSummary');
+  if(summary)summary.textContent='Référence : '+b.label+' · '+b.orders+' commandes · '+Math.round(b.sales).toLocaleString('fr-FR')+' FCFA de ventes · '+Math.round(b.profit).toLocaleString('fr-FR')+' FCFA de marge · '+b.newUsers+' inscriptions · '+b.visits+' visites. Cibles calculées avec +'+growth+' %.';
+}
+async function loadObjectiveBaselineForPeriod(){
+  const bounds=objectivePreviousBounds();if(!bounds)return;
+  objectivePreviousBaseline=null;
+  const summary=document.getElementById('objectiveBaselineSummary');
+  if(summary)summary.textContent='Calcul des résultats de la période précédente…';
+  try{
+    const params=new URLSearchParams({dateStart:bounds.start,dateEnd:bounds.end,refresh:'1'});
+    const response=await fetchAdmin('/overview-range?'+params.toString()),data=response.data||{};
+    const fmt=d=>new Date(d+'T12:00:00').toLocaleDateString('fr-FR',{day:'2-digit',month:'short',year:'numeric'});
+    objectivePreviousBaseline={
+      orders:Number(data.totalOrders||0),sales:Number(data.autoOrdersNetSales||0),
+      profit:Number(getNetGrossMargin(data)||0),newUsers:Number(data.newUsersCount||0),
+      visits:Number(data.dashboardVisits||0),label:fmt(bounds.start)+' au '+fmt(bounds.end)
+    };
+    applyObjectiveGrowthToTargets();
+  }catch(error){
+    if(summary)summary.textContent='Les résultats précédents ne sont pas disponibles : '+error.message+'. Tu peux saisir tes cibles manuellement.';
+  }
+}
 async function openObjectivesModal(){
   if(!objectivesServerLoaded)await loadObjectivesFromServer();
-  const saved=getStoredObjectives();
-  document.getElementById('objectivePeriodSelect').value=saved.period||'today';
-  document.getElementById('objOrdersInput').value=saved.targets?.orders??'';
-  document.getElementById('objSalesInput').value=saved.targets?.sales??'';
-  document.getElementById('objProfitInput').value=saved.targets?.profit??'';
-  document.getElementById('objUsersInput').value=saved.targets?.newUsers??'';
-  document.getElementById('objVisitsInput').value=saved.targets?.visits??'';
-  document.getElementById('objectiveDateStart').value=saved.startDate||'';
-  document.getElementById('objectiveDateEnd').value=saved.endDate||'';
-  const hasSavedGoal=Boolean(saved.startDate&&saved.endDate&&saved.targets);
+  const saved=getStoredObjectives(),today=localDateInput(new Date());
+  const active=Boolean(saved.startDate&&saved.endDate&&saved.startDate<=today&&saved.endDate>=today&&saved.targets);
+  document.getElementById('objectivePeriodSelect').value=active?(saved.period||'month'):'month';
+  document.getElementById('objOrdersInput').value=active?(saved.targets?.orders??''):'';
+  document.getElementById('objSalesInput').value=active?(saved.targets?.sales??''):'';
+  document.getElementById('objProfitInput').value=active?(saved.targets?.profit??''):'';
+  document.getElementById('objUsersInput').value=active?(saved.targets?.newUsers??''):'';
+  document.getElementById('objVisitsInput').value=active?(saved.targets?.visits??''):'';
+  const month=objectiveMonthBounds();
+  document.getElementById('objectiveDateStart').value=active?saved.startDate:month.start;
+  document.getElementById('objectiveDateEnd').value=active?saved.endDate:month.end;
+  document.getElementById('objectiveGrowthPercent').value=active?Number(saved.growthPercent??10):10;
+  objectivePreviousBaseline=null;
   const title=document.querySelector('#objectivesModal .modal-header h3');
-  if(title)title.innerHTML=`<i class="fas fa-bullseye"></i> ${hasSavedGoal?'Modifier mes objectifs':'Définir mes objectifs'}`;
+  if(title)title.innerHTML='<i class="fas fa-bullseye"></i> '+(active?'Modifier mes objectifs':'Définir les objectifs de la période en cours');
   const saveBtn=document.querySelector('#objectivesModal .modal-footer .btn-gold');
-  if(saveBtn)saveBtn.innerHTML=`<i class="fas fa-check"></i> ${hasSavedGoal?'Enregistrer les modifications':'Enregistrer'}`;
+  if(saveBtn)saveBtn.innerHTML='<i class="fas fa-check"></i> Enregistrer';
   updateObjectivePeriodInputs();
   document.getElementById('objectivesModal').classList.add('active');
+  await loadObjectiveBaselineForPeriod();
 }
+
 async function saveObjectives(){
   const period=document.getElementById('objectivePeriodSelect').value||'today';
   const bounds=period==='custom'?{start:document.getElementById('objectiveDateStart').value,end:document.getElementById('objectiveDateEnd').value}:getObjectiveBounds(period);
   if(!bounds.start||!bounds.end||bounds.start>bounds.end){showError('Les dates de l’objectif sont invalides.');return;}
   const targets={orders:Number(document.getElementById('objOrdersInput').value)||0,sales:Number(document.getElementById('objSalesInput').value)||0,profit:Number(document.getElementById('objProfitInput').value)||0,newUsers:Number(document.getElementById('objUsersInput').value)||0,visits:Number(document.getElementById('objVisitsInput').value)||0};
   if(!Object.values(targets).some(v=>v>0)){showError('Saisissez au moins un objectif supérieur à zéro.');return;}
-  const goal={period,startDate:bounds.start,endDate:bounds.end,targets,updatedAt:new Date().toISOString()};
+  const goal={period,startDate:bounds.start,endDate:bounds.end,targets,growthPercent:Math.min(1000,Math.max(0,Number(document.getElementById('objectiveGrowthPercent').value)||0)),baseline:objectivePreviousBaseline||null,updatedAt:new Date().toISOString()};
   const btn=document.querySelector('#objectivesModal .btn-gold');
   if(btn){btn.disabled=true;btn.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Enregistrement…';}
   try{
     const d=await fetchAdmin('/objectives',{method:'PUT',body:JSON.stringify(goal)});
     saveStoredObjectives(d.goal||goal);objectivesServerLoaded=true;
-    closeObjectivesModal();showToast('Objectifs enregistrés et synchronisés sur tes appareils.');loadObjectiveProgress(false);
+    try{sessionStorage.removeItem('sbh_goal_progress_v2');}catch(_){}
+    closeObjectivesModal();showToast('Objectifs enregistrés. Les commandes et résultats déjà réalisés depuis le début de la période sont inclus.');loadObjectiveProgress(true);
   }catch(e){showError('Enregistrement des objectifs : '+e.message+' — aucune synchronisation serveur confirmée.');}
   finally{if(btn){btn.disabled=false;btn.innerHTML='<i class="fas fa-check"></i> Enregistrer';}}
 }
@@ -1724,7 +1897,12 @@ function renderObjectiveAssistantAlert(data,goal){
 async function loadObjectiveProgress(force=false){
   const panel=document.getElementById('overviewObjectivesPanel');if(!panel)return;
   const goal=getStoredObjectives();
-  if(!goal.startDate||!goal.endDate||!goal.targets){panel.innerHTML='<p class="section-sub">Aucun objectif défini. Choisis une période et tes cibles pour commencer le suivi.</p>';return;}
+  const today=localDateInput(new Date());
+  if(!goal.startDate||!goal.endDate||!goal.targets||goal.startDate>today||goal.endDate<today){
+    if(goal.endDate&&goal.endDate<today)localStorage.removeItem(OBJECTIVES_KEY);
+    panel.innerHTML='<p class="section-sub">Aucun objectif actif pour cette période. Consulte les résultats précédents puis définis un nouvel objectif pour la période en cours.</p>';
+    return;
+  }
   const cacheKey=`${goal.startDate}|${goal.endDate}`;
   const localStart=new Date(`${goal.startDate}T00:00:00`);
   const localEnd=new Date(`${goal.endDate}T23:59:59`);
@@ -1774,6 +1952,7 @@ async function loadObjectiveProgress(force=false){
   panel.innerHTML='<div class="loading"><i class="fas fa-circle-notch"></i> Mise à jour de la progression…</div>';
   try{
     const params=new URLSearchParams({dateStart:goal.startDate,dateEnd:goal.endDate});
+    if(force)params.set('refresh','1');
     const d=await fetchAdmin('/overview-range?'+params.toString());
     const data=d.data||{};
     renderObjectiveProgress(data,goal);renderObjectiveAssistantAlert(data,goal);

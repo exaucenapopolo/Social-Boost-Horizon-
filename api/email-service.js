@@ -642,6 +642,32 @@ async function sendAdminUserMessage({ to, subject, bodyText, ctaLabel, ctaUrl, p
   return { success: true, id: result.id };
 }
 
+
+async function sendAdminUserMessages({ recipients, subject, bodyText, ctaLabel, ctaUrl, previewText }) {
+  if (!resend) {
+    const count = Array.isArray(recipients) ? recipients.length : 0;
+    return { sent: 0, failed: count, failures: [{ error: 'RESEND_API_KEY non définie.' }] };
+  }
+  const rows = Array.isArray(recipients) ? recipients.filter(row => row && row.email) : [];
+  let sent = 0;
+  const failures = [];
+  const concurrency = 4;
+  for (let index = 0; index < rows.length; index += concurrency) {
+    const group = rows.slice(index, index + concurrency);
+    const results = await Promise.allSettled(group.map(recipient => sendAdminUserMessage({
+      to: recipient.email, subject, bodyText, ctaLabel, ctaUrl, previewText,
+    })));
+    results.forEach((result, offset) => {
+      if (result.status === 'fulfilled' && result.value?.success) sent++;
+      else failures.push({
+        email: group[offset].email,
+        error: result.status === 'rejected' ? String(result.reason?.message || result.reason) : (result.value?.error || 'Échec Resend'),
+      });
+    });
+  }
+  return { sent, failed: failures.length, failures };
+}
+
 // ═══════════════════════════════════════════════════════════════
 // EXPORTS
 // ═══════════════════════════════════════════════════════════════
@@ -654,4 +680,5 @@ module.exports = {
   sendWithdrawalRejectedEmail,
   sendPartnershipEmail,
   sendAdminUserMessage,
+  sendAdminUserMessages,
 };
