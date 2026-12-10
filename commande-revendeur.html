@@ -1336,39 +1336,66 @@
       other: 'fa-star'
     };
 
-        auth.onAuthStateChanged(async (user) => {
+        let userProfileUnsubscribe = null;
+    auth.onAuthStateChanged((user) => {
+      if (typeof userProfileUnsubscribe === 'function') {
+        userProfileUnsubscribe();
+        userProfileUnsubscribe = null;
+      }
+
       if (user) {
         document.getElementById('userId').value = user.uid;
-        try {
-          const userDoc = await db.collection('users').doc(user.uid).get();
-          if (userDoc.exists) {
-            const data = userDoc.data();
-            userBalanceXAF = Number(data.balance || 0);
-            userBalance = userBalanceXAF;
-            const country = data.country || data.pays || 'Cameroun';
-            if (CURRENCY_CONFIG[country]) userCurrency = CURRENCY_CONFIG[country];
-            else if (CURRENCY_CONFIG[String(country).toLowerCase()]) userCurrency = CURRENCY_CONFIG[String(country).toLowerCase()];
-            document.getElementById('userBalance').textContent = formatPrice(userBalanceXAF);
-            if (data.isReseller === true) {
-              resellerDiscount = Number(data.discountRate || 5);
-              resellerLevel = data.resellerLevel || 'Débutant';
-              totalSavings = Number(data.totalSavings || 0);
-              weeklyOrders = Number(data.resellerWeeklyOrders || 0);
-            } else {
-              resellerDiscount = 0;
-              resellerLevel = 'Non revendeur';
-            }
-            document.getElementById('discountRate').textContent = resellerDiscount + '%';
-            document.getElementById('resellerLevel').textContent = resellerLevel;
-            document.getElementById('weeklyOrders').textContent = weeklyOrders;
-            document.getElementById('totalSavings').textContent = formatPrice(totalSavings);
+        userProfileUnsubscribe = db.collection('users').doc(user.uid).onSnapshot((userDoc) => {
+          if (!userDoc.exists) {
+            userBalanceXAF = 0;
+            userBalance = 0;
+            document.getElementById('userBalance').textContent = formatPrice(0);
+            return;
           }
-        } catch (error) { console.warn('[Commande] Profil utilisateur indisponible:', error); }
+
+          const data = userDoc.data() || {};
+          userBalanceXAF = Number(data.balance || 0);
+          userBalance = userBalanceXAF;
+          const country = data.country || data.pays || 'Cameroun';
+          if (CURRENCY_CONFIG[country]) userCurrency = CURRENCY_CONFIG[country];
+          else if (CURRENCY_CONFIG[String(country).toLowerCase()]) userCurrency = CURRENCY_CONFIG[String(country).toLowerCase()];
+          document.getElementById('userBalance').textContent = formatPrice(userBalanceXAF);
+
+          if (data.isReseller === true) {
+            resellerDiscount = Number(data.discountRate || 5);
+            resellerLevel = data.resellerLevel || 'Débutant';
+            totalSavings = Number(data.totalSavings || 0);
+            weeklyOrders = Number(data.resellerWeeklyOrders || 0);
+          } else {
+            resellerDiscount = 0;
+            resellerLevel = 'Non revendeur';
+            totalSavings = 0;
+            weeklyOrders = 0;
+          }
+
+          document.getElementById('discountRate').textContent = resellerDiscount + '%';
+          document.getElementById('resellerLevel').textContent = resellerLevel;
+          document.getElementById('weeklyOrders').textContent = weeklyOrders;
+          document.getElementById('totalSavings').textContent = formatPrice(totalSavings);
+        }, (error) => {
+          console.warn('[Commande revendeur] Profil utilisateur indisponible:', error);
+          document.getElementById('userBalance').textContent = 'Solde indisponible';
+        });
       } else {
+        document.getElementById('userId').value = '';
         userBalance = 0;
         userBalanceXAF = 0;
+        resellerDiscount = 0;
+        resellerLevel = 'Non revendeur';
+        totalSavings = 0;
+        weeklyOrders = 0;
         document.getElementById('userBalance').textContent = 'Connectez-vous pour commander';
+        document.getElementById('discountRate').textContent = '0%';
+        document.getElementById('resellerLevel').textContent = resellerLevel;
+        document.getElementById('weeklyOrders').textContent = '0';
+        document.getElementById('totalSavings').textContent = formatPrice(0);
       }
+
       loadServices();
     });
 
