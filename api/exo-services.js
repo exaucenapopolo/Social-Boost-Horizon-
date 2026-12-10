@@ -7,7 +7,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     // 1. Préparation de la requête vers Exo Supplier
     const url = 'https://exosupplier.com/api/v2';
     const formData = new URLSearchParams();
