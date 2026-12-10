@@ -998,6 +998,7 @@
 
     document.getElementById('orderForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!auth.currentUser) { window.SBHOrderAccess?.requireAccount(); return; }
       if (!selectedService || !userId) {
         notify('Service ou utilisateur non sélectionné', 'error');
         return;
@@ -1025,11 +1026,7 @@
       const isPerUnit = selectedService.isPerOne || selectedService.isPackage;
       const orderTotal = isPerUnit ? selectedService.priceXAF * quantity : (selectedService.priceXAF / 1000) * quantity;
 
-      if (orderTotal > userBalance) {
-        const manquant = orderTotal - userBalance;
-        notify(`Solde insuffisant ! Requis: ${formatPrice(orderTotal)} | Disponible: ${formatPrice(userBalance)} | Manque: ${formatPrice(manquant)}`, 'error');
-        return;
-      }
+      if (orderTotal > userBalance) { window.SBHOrderAccess?.openDeposit(); return; }
 
       const submitBtn = document.getElementById('submitBtn');
       submitBtn.disabled = true;
@@ -1106,28 +1103,28 @@
       }
     }
 
-    auth.onAuthStateChanged(async (user) => {
+        auth.onAuthStateChanged(async (user) => {
       if (user) {
-        userId = user.uid;
-        db.collection('users').doc(userId).onSnapshot((doc) => {
-          if (doc.exists) {
-            const userData = doc.data();
-            userBalanceXAF = userData.balance || 0;
-            userBalance = userBalanceXAF;
-            const country = userData.country || 'Cameroun';
-            if (CURRENCY_CONFIG[country]) userCurrency = CURRENCY_CONFIG[country];
-            else if (CURRENCY_CONFIG[country.toLowerCase()]) userCurrency = CURRENCY_CONFIG[country.toLowerCase()];
-            document.getElementById('userBalance').textContent = formatPrice(userBalanceXAF);
+        userId=user.uid;
+        db.collection('users').doc(userId).onSnapshot(doc=>{
+          if(doc.exists){
+            const d=doc.data();
+            userBalanceXAF=Number(d.balance||0);
+            userBalance=userBalanceXAF;
+            const country=d.country||'Cameroun';
+            if(CURRENCY_CONFIG[country])userCurrency=CURRENCY_CONFIG[country];
+            else if(CURRENCY_CONFIG[String(country).toLowerCase()])userCurrency=CURRENCY_CONFIG[String(country).toLowerCase()];
+            document.getElementById('userBalance').textContent=formatPrice(userBalanceXAF);
           }
-        });
-        loadServices();
+        },err=>console.warn('[Commande avancée] Solde indisponible:',err));
       } else {
-        notify('Vous devez être connecté pour accéder à cette page', 'error');
-        setTimeout(() => { window.location.href = 'login.html'; }, 2000);
+        userId=null;userBalance=0;userBalanceXAF=0;
+        document.getElementById('userBalance').textContent='Connectez-vous pour commander';
       }
+      loadServices();
     });
-  
-    function applyIncomingOrderShare() {
+
+        function applyIncomingOrderShare() {
       const params = new URLSearchParams(window.location.search);
       if (params.get('sbh_share') !== '1') return;
       const platform = params.get('platform') || '';
@@ -1171,5 +1168,6 @@
 
 </script>
 <script src="order-sharing.js?v=20261210-2"></script>
+<script src="order-access.js?v=20261210-1" defer></script>
 </body>
 </html>
