@@ -285,6 +285,20 @@
       if (!header.contains(e.target) && header.classList.contains("open")) header.classList.remove("open"); 
     });
 
+    function getPostAuthDestination() {
+      const raw = new URLSearchParams(window.location.search).get('returnTo');
+      if (!raw) return 'dashboard.html';
+      try {
+        const target = new URL(raw, window.location.origin);
+        const allowed = new Set(['dashboard.html','wallet.html','commander.html','commande-revendeur.html','commande-avancee.html','commande-automatique.html']);
+        const page = target.pathname.split('/').filter(Boolean).pop() || '';
+        if (target.origin !== window.location.origin || !allowed.has(page)) return 'dashboard.html';
+        return target.pathname + target.search + target.hash;
+      } catch (_) {
+        return 'dashboard.html';
+      }
+    }
+
     // ── Détection de session automatique (Redirection si déjà connecté) ──
     auth.onAuthStateChanged((user) => {
       if (user && !isAuthenticating) {
@@ -292,7 +306,7 @@
         isAuthenticating = true;
         document.body.style.pointerEvents = 'none'; // Empêche de cliquer pendant la redirection
         showNotification('🔄 Vous êtes déjà connecté. Redirection vers votre tableau de bord...', 'success', 2000);
-        setTimeout(() => { window.location.href = 'dashboard.html'; }, 1500);
+        setTimeout(() => { window.location.href = getPostAuthDestination(); }, 1500);
       }
     });
 
@@ -414,7 +428,7 @@
         btn.innerHTML = '<span>✅ Connecté ! Redirection...</span>';
         
         showNotification('🎉 Connexion réussie ! Redirection...', 'success', 3000);
-        setTimeout(() => { window.location.href = 'dashboard.html'; }, 1500);
+        setTimeout(() => { window.location.href = getPostAuthDestination(); }, 1500);
 
       } catch (error) {
         btn.classList.remove('btn-loading');
@@ -448,7 +462,7 @@
         btn.innerHTML = '<span>✅ Connecté ! Redirection...</span>';
         
         showNotification('🎉 Connexion via Google réussie ! Redirection...', 'success', 3000);
-        setTimeout(() => { window.location.href = 'dashboard.html'; }, 1500);
+        setTimeout(() => { window.location.href = getPostAuthDestination(); }, 1500);
 
       } catch (error) {
         btn.classList.remove('btn-loading');
