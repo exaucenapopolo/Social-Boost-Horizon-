@@ -399,9 +399,10 @@ async function callSmmGen(params) {
 
 let _mtpServicesCache     = null;
 let _mtpServicesCacheTime = 0;
-const MTP_CACHE_TTL = 10 * 60 * 1000;
+const MTP_CACHE_TTL = 60 * 1000;
 
 app.get('/api/mtp/services', async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   try {
     const now = Date.now();
     if (_mtpServicesCache && (now - _mtpServicesCacheTime) < MTP_CACHE_TTL) {
@@ -1059,7 +1060,7 @@ app.post('/api/afriqueboost/refill', checkAuth, async (req, res) => {
 
 let _smmwizServicesCache     = null;
 let _smmwizServicesCacheTime = 0;
-const SMMWIZ_CACHE_TTL = 10 * 60 * 1000;
+const SMMWIZ_CACHE_TTL = 60 * 1000;
 
 function getSmmWizPricingMode(type) {
   const t = (type || 'Default').toLowerCase();
@@ -1155,6 +1156,7 @@ function computeSmmWizCost(service, qty, pricingMode) {
 }
 
 app.get('/api/smmwiz/services', async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   try {
     const now = Date.now();
     if (_smmwizServicesCache && (now - _smmwizServicesCacheTime) < SMMWIZ_CACHE_TTL) {
