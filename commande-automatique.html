@@ -829,7 +829,7 @@
             color: var(--text-muted); font-size: 0.8rem;
         }
     </style>
-  <script src="availability.js" defer></script>
+  <script src="availability.js?v=20261210-availability" defer></script>
 </head>
 <body>
 <div class="bg-layer"></div>
@@ -2407,7 +2407,10 @@
         const isSmmWiz = orderedService.provider === 'smmwiz';
 
         try {
-            const token = await auth.currentUser.getIdToken();
+            if (!auth.currentUser) {
+                throw new Error('Votre session a expiré. Reconnectez-vous puis réessayez.');
+            }
+            const token = await auth.currentUser.getIdToken(true);
             const payload = {
                 serviceId: orderedService.providerServiceId,
                 link: link,
@@ -2440,10 +2443,16 @@
                 headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
                 body: JSON.stringify(payload)
             });
-            const data = await res.json();
-            if (!data.success) throw new Error(data.error || 'Erreur lors de la commande');
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success !== true) {
+                const fallbackMessage = 'La commande n’a pas pu être confirmée (HTTP ' + res.status + ').';
+                throw new Error(data.error || fallbackMessage);
+            }
+            if (!data.orderId || !Number.isFinite(Number(data.newBalance))) {
+                throw new Error('Réponse incomplète du serveur. Consultez « Mes commandes auto » avant de réessayer.');
+            }
 
-            userBalance = data.newBalance;
+            userBalance = Number(data.newBalance);
             document.getElementById('userBalance').textContent = formatPrice(userBalance);
 
             addRecentOrder(orderedService.id);
@@ -2453,7 +2462,7 @@
             closeOrderPanel();
             orderForm.reset();
             hideAllSmmWizFields();
-            showSuccessModal(data.orderId, orderedService, qty, total, data.newBalance);
+            showSuccessModal(data.orderId, orderedService, qty, total, userBalance);
             playSound('success');
         } catch (err) {
             notify(err.message || 'Erreur inconnue', 'error');

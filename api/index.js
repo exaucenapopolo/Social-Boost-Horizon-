@@ -235,18 +235,29 @@ app.use(async (req, res, next) => {
   try {
     const items = await readAvailabilitySettings();
     const item = items[key];
-    if (item && item.enabled === false) return res.status(503).json({ success:false, unavailable:true, error:item.message || 'Ce service est temporairement en maintenance.' });
-    const countryCode=String(req.body?.countryCode||req.body?.country||req.body?.country_code||(key==='payment_cameroon'?'CM':'')).trim().toUpperCase();
-    const operator=String(req.body?.operator||req.body?.paymentMethod||'').trim();
-    if(item&&countryCode&&item.blockedCountries?.includes(countryCode))return res.status(503).json({success:false,unavailable:true,countryUnavailable:true,error:'Ce moyen de paiement est temporairement indisponible dans ce pays.'});
-    if(item&&countryCode&&operator&&Array.isArray(item.blockedOperators?.[countryCode])&&item.blockedOperators[countryCode].includes(operator))return res.status(503).json({success:false,unavailable:true,operatorUnavailable:true,error:'Cet opérateur est temporairement indisponible dans votre pays.'});
-    if(item&&countryCode&&operator&&Array.isArray(item.countryMethods?.[countryCode])&&!item.countryMethods[countryCode].includes(operator))return res.status(503).json({success:false,unavailable:true,error:'Ce moyen de paiement n’est pas activé dans votre pays.'});
-    if(item&&countryCode&&Array.isArray(item.countryMethods?.[countryCode])&&!item.countryMethods[countryCode].length)return res.status(503).json({success:false,unavailable:true,error:'Aucun moyen de paiement n’est activé dans ce pays.'});
+    if (!item) {
+      return res.status(503).json({ success: false, unavailable: true, error: 'Impossible de vérifier la disponibilité de ce service pour le moment.' });
+    }
+    if (item.enabled === false) {
+      return res.status(503).json({ success: false, unavailable: true, error: item.message || 'Ce service est temporairement en maintenance.' });
+    }
+    const countryCode = String(req.body?.countryCode || req.body?.country || req.body?.country_code || (key === 'payment_cameroon' ? 'CM' : '')).trim().toUpperCase();
+    const operator = String(req.body?.operator || req.body?.paymentMethod || '').trim();
+    if (countryCode && (item.blockedCountries || []).includes(countryCode)) {
+      return res.status(503).json({ success: false, unavailable: true, countryUnavailable: true, error: 'Ce moyen de paiement est temporairement indisponible dans ce pays.' });
+    }
+    if (countryCode && operator && Array.isArray(item.blockedOperators?.[countryCode]) && item.blockedOperators[countryCode].includes(operator)) {
+      return res.status(503).json({ success: false, unavailable: true, operatorUnavailable: true, error: 'Cet opérateur est temporairement indisponible dans votre pays.' });
+    }
+    if (countryCode && operator && Array.isArray(item.countryMethods?.[countryCode]) && !item.countryMethods[countryCode].includes(operator)) {
+      return res.status(503).json({ success: false, unavailable: true, error: 'Ce moyen de paiement n’est pas activé dans votre pays.' });
+    }
+    if (countryCode && Array.isArray(item.countryMethods?.[countryCode]) && item.countryMethods[countryCode].length === 0) {
+      return res.status(503).json({ success: false, unavailable: true, error: 'Aucun moyen de paiement n’est activé dans ce pays.' });
+    }
   } catch (error) {
-    // Une indisponibilité temporaire de Firestore ne doit pas mettre tous les
-    // paiements hors service. Les blocages explicitement enregistrés restent
-    // appliqués lorsque la lecture des réglages fonctionne.
-    console.warn('[Availability] Contrôle API indisponible, poursuite de la requête:', error.message);
+    console.error('[Availability] Vérification serveur impossible:', error?.message || error);
+    return res.status(503).json({ success: false, unavailable: true, error: 'Impossible de vérifier la disponibilité du service. Réessayez dans quelques instants.' });
   }
   return next();
 });
@@ -388,16 +399,26 @@ app.post('/api/mtp/order', checkAuth, async (req, res) => {
   const uid = req.user.uid;
   if (!serviceId || !link) return res.status(400).json({ success: false, error: 'serviceId et link sont requis.' });
   try {
-    const allServices = _mtpServicesCache || (await callMTP({ action: 'services' }));
-    const service = allServices.find(s => parseInt(s.service || s.id) === parseInt(serviceId));
-    if (!service) return res.status(400).json({ success: false, error: 'Service introuvable ou expiré.' });
+    const hasFreshMtpCache = Array.isArray(_mtpServicesCache) && Date.now() - _mtpServicesCacheTime < MTP_CACHE_TTL;
+    const allServices = hasFreshMtpCache ? _mtpServicesCache : await callMTP({ action: 'services' });
+    if (!Array.isArray(allServices)) return res.status(503).json({ success: false, error: 'Le catalogue des services est momentanément indisponible. Réessayez.' });
 
-    const rate = parseFloat(service.rate) || 0;
+    const service = allServices.find(s => parseInt(s.service || s.id, 10) === parseInt(serviceId, 10));
+    if (!service) return res.status(400).json({ success: false, error: 'Service introuvable ou expiré. Actualisez la liste des services.' });
+    const rate = Number.parseFloat(service.rate);
+    if (!Number.isFinite(rate) || rate <= 0) return res.status(503).json({ success: false, error: 'Le tarif de ce service n’est pas disponible. Actualisez la liste des services.' });
     const providerPricePer1000XAF = Math.round(rate * MTP_USD_TO_XAF);
     const priceXAF = Math.round(rate * MTP_USD_TO_XAF * MTP_MULTIPLIER);
-    const qty = parseInt(quantity);
-    const isPackage = (service.type || '').toLowerCase().includes('package');
+    const isPackage = String(service.type || '').toLowerCase().includes('package');
+    const qty = isPackage ? 1 : Number(quantity);
+    const minQty = Math.max(1, Number.parseInt(service.min, 10) || 1);
+    const maxQty = Number.parseInt(service.max, 10) || 0;
+    if (!isPackage && (!Number.isSafeInteger(qty) || qty < minQty || (maxQty > 0 && qty > maxQty))) {
+      const limitText = 'Quantité invalide. Minimum : ' + minQty + (maxQty > 0 ? ' — Maximum : ' + maxQty : '') + '.';
+      return res.status(400).json({ success: false, error: limitText });
+    }
     const cost = isPackage ? priceXAF : Math.round((priceXAF / 1000) * qty);
+    if (!Number.isSafeInteger(cost) || cost <= 0) return res.status(503).json({ success: false, error: 'Impossible de calculer le prix de ce service. Actualisez la liste des services.' });
     const providerCostXAF = isPackage ? providerPricePer1000XAF : Math.round((providerPricePer1000XAF / 1000) * qty);
     const estimatedProfitXAF = cost - providerCostXAF;
 
@@ -411,12 +432,13 @@ app.post('/api/mtp/order', checkAuth, async (req, res) => {
       });
     }
 
-    const orderParams = { action: 'add', service: serviceId, link, quantity: qty };
+    const orderParams = { action: 'add', service: serviceId, link };
+    if (!isPackage) orderParams.quantity = qty;
     if (comments) orderParams.comments = comments;
     const orderResult = await callMTP(orderParams);
-
-    if (orderResult.error) return res.status(400).json({ success: false, error: 'Erreur fournisseur : ' + orderResult.error });
-    if (!orderResult.order) return res.status(400).json({ success: false, error: 'Commande non confirmée.' });
+    if (!orderResult || typeof orderResult !== 'object') return res.status(502).json({ success: false, error: 'Réponse invalide du fournisseur. Consultez votre historique avant de réessayer.' });
+    if (orderResult.error) return res.status(502).json({ success: false, error: 'Le fournisseur a refusé cette commande : ' + String(orderResult.error).slice(0, 220) });
+    if (orderResult.order === undefined || orderResult.order === null || orderResult.order === '') return res.status(502).json({ success: false, error: 'La commande n’a pas été confirmée. Consultez votre historique avant de réessayer.' });
 
     let finalOrderId, newBalance;
     await db.runTransaction(async (transaction) => {
@@ -426,8 +448,8 @@ app.post('/api/mtp/order', checkAuth, async (req, res) => {
       const counterDoc = await transaction.get(counterRef);
       const freshUserDoc = await transaction.get(freshUserRef);
 
-      const freshBalance = freshUserDoc.data().balance || 0;
-      if (freshBalance < cost) throw new Error('Solde insuffisant (vérifié pendant le traitement).');
+      const freshBalance = freshUserDoc.exists ? Number(freshUserDoc.data()?.balance || 0) : 0;
+      if (!freshUserDoc.exists || freshBalance < cost) throw new Error('Solde insuffisant (vérifié pendant le traitement).');
 
       const nextId = ((counterDoc.exists ? counterDoc.data().lastId : 0) || 0) + 1;
       finalOrderId = `SBH-AUTO-${nextId}`;
@@ -459,8 +481,10 @@ app.post('/api/mtp/order', checkAuth, async (req, res) => {
     });
     res.json({ success: true, orderId: finalOrderId, newBalance });
   } catch (error) {
-    if (error.message.toLowerCase().includes('insuffisant')) return res.status(400).json({ success: false, error: error.message });
-    res.status(500).json({ success: false, error: 'Erreur technique. Veuillez réessayer.' });
+    const message = String(error?.message || '');
+    console.error('[MTP order] Erreur de traitement:', error);
+    if (message.toLowerCase().includes('insuffisant')) return res.status(400).json({ success: false, error: message });
+    return res.status(500).json({ success: false, error: 'Impossible de confirmer la commande. Consultez d’abord « Mes commandes auto » avant de réessayer.' });
   }
 });
 
@@ -882,8 +906,8 @@ app.post('/api/afriqueboost/order', checkAuth, async (req, res) => {
       const counterDoc = await transaction.get(counterRef);
       const freshUserDoc = await transaction.get(freshUserRef);
 
-      const freshBalance = freshUserDoc.data().balance || 0;
-      if (freshBalance < cost) throw new Error('Solde insuffisant (vérifié pendant le traitement).');
+      const freshBalance = freshUserDoc.exists ? Number(freshUserDoc.data()?.balance || 0) : 0;
+      if (!freshUserDoc.exists || freshBalance < cost) throw new Error('Solde insuffisant (vérifié pendant le traitement).');
 
       const nextId = ((counterDoc.exists ? counterDoc.data().lastId : 0) || 0) + 1;
       finalOrderId = `SBH-AUTO-${nextId}`;
@@ -1148,14 +1172,10 @@ app.post('/api/smmwiz/order', checkAuth, async (req, res) => {
   }
 
   try {
-    let allServices;
-    if (_smmwizServicesCache) {
-      allServices = _smmwizServicesCache;
-    } else {
-      allServices = await callSmmWiz({ action: 'services' });
-    }
-
-    const service = allServices.find(s => parseInt(s.service || s.id) === parseInt(serviceId));
+    const hasFreshSmmWizCache = Array.isArray(_smmwizServicesCache) && Date.now() - _smmwizServicesCacheTime < SMMWIZ_CACHE_TTL;
+    const allServices = hasFreshSmmWizCache ? _smmwizServicesCache : await callSmmWiz({ action: 'services' });
+    if (!Array.isArray(allServices)) return res.status(503).json({ success: false, error: 'Le catalogue des services est momentanément indisponible. Réessayez.' });
+    const service = allServices.find(s => parseInt(s.service || s.id, 10) === parseInt(serviceId, 10));
     if (!service) {
       return res.status(400).json({ success: false, error: 'Service SMMWiz introuvable.' });
     }
@@ -1164,7 +1184,7 @@ app.post('/api/smmwiz/order', checkAuth, async (req, res) => {
       return res.status(400).json({ success: false, error: 'Ce service n\'appartient pas à SMMWiz.' });
     }
 
-    const type = service.type || 'Default';
+    const type = String(service.type || 'Default');
     const pricingMode = getSmmWizPricingMode(type);
 
     let qty = 0;
@@ -1177,15 +1197,15 @@ app.post('/api/smmwiz/order', checkAuth, async (req, res) => {
     }
 
     if (pricingMode !== 'package') {
-      if (qty < (service.min || 0)) {
-        return res.status(400).json({ success: false, error: `Quantité minimale : ${service.min}` });
-      }
-      if (qty > (service.max || 0)) {
-        return res.status(400).json({ success: false, error: `Quantité maximale : ${service.max}` });
-      }
+      const minQty = Math.max(1, Number.parseInt(service.min, 10) || 1);
+      const maxQty = Number.parseInt(service.max, 10) || 0;
+      if (!Number.isSafeInteger(qty) || qty < minQty) return res.status(400).json({ success: false, error: 'Quantité minimale : ' + minQty });
+      if (maxQty > 0 && qty > maxQty) return res.status(400).json({ success: false, error: 'Quantité maximale : ' + maxQty });
     }
-
+    const serviceRate = Number.parseFloat(service.rate);
+    if (!Number.isFinite(serviceRate) || serviceRate <= 0) return res.status(503).json({ success: false, error: 'Le tarif de ce service n’est pas disponible. Actualisez la liste des services.' });
     const cost = computeSmmWizCost(service, qty, pricingMode);
+    if (!Number.isSafeInteger(cost) || cost <= 0) return res.status(503).json({ success: false, error: 'Impossible de calculer le prix de ce service. Actualisez la liste des services.' });
     const providerRateXAF = Math.round((parseFloat(service.rate) || 0) * SMMWIZ_USD_TO_XAF);
     const providerCostXAF = pricingMode === 'package'
       ? providerRateXAF
@@ -1210,12 +1230,9 @@ app.post('/api/smmwiz/order', checkAuth, async (req, res) => {
     const orderParams = buildSmmWizOrderParams(service, req.body);
     const orderResult = await callSmmWiz(orderParams);
 
-    if (orderResult.error) {
-      return res.status(400).json({ success: false, error: 'Erreur fournisseur : ' + orderResult.error });
-    }
-    if (!orderResult.order) {
-      return res.status(400).json({ success: false, error: 'Commande non confirmée.' });
-    }
+    if (!orderResult || typeof orderResult !== 'object') return res.status(502).json({ success: false, error: 'Réponse invalide du fournisseur. Consultez votre historique avant de réessayer.' });
+    if (orderResult.error) return res.status(502).json({ success: false, error: 'Le fournisseur a refusé cette commande : ' + String(orderResult.error).slice(0, 220) });
+    if (orderResult.order === undefined || orderResult.order === null || orderResult.order === '') return res.status(502).json({ success: false, error: 'La commande n’a pas été confirmée. Consultez votre historique avant de réessayer.' });
 
     const providerOrderId = orderResult.order;
 
@@ -1281,11 +1298,10 @@ app.post('/api/smmwiz/order', checkAuth, async (req, res) => {
     res.json({ success: true, orderId: finalOrderId, newBalance });
 
   } catch (error) {
-    console.error('SMMWiz order error:', error);
-    if (error.message.toLowerCase().includes('insuffisant')) {
-      return res.status(400).json({ success: false, error: error.message });
-    }
-    res.status(500).json({ success: false, error: 'Erreur technique. Veuillez réessayer.' });
+    const message = String(error?.message || '');
+    console.error('[SMMWiz order] Erreur de traitement:', error);
+    if (message.toLowerCase().includes('insuffisant')) return res.status(400).json({ success: false, error: message });
+    return res.status(500).json({ success: false, error: 'Impossible de confirmer la commande. Consultez d’abord « Mes commandes auto » avant de réessayer.' });
   }
 });
 
@@ -2314,11 +2330,12 @@ app.get('/api/nelsiuspay/payment-config', checkAuth, async (req, res) => {
     return res.set('Cache-Control', 'no-store').json({
       success: true,
       methods: catalog.methods,
-      countries: catalog.countries.map(country => ({
-        ...country,
-        available: !rule.blockedCountries?.includes(country.code),
-        availableMethods: Array.isArray(rule.countryMethods?.[country.code]) ? rule.countryMethods[country.code] : (country.methods.length ? country.methods : catalog.methods),
-      })),
+      countries: catalog.countries.map(country => {
+        const configuredMethods = rule.countryMethods?.[country.code];
+        const availableMethods = Array.isArray(configuredMethods) ? configuredMethods : (country.methods.length ? country.methods : catalog.methods);
+        const available = rule.enabled !== false && !(rule.blockedCountries || []).includes(country.code) && availableMethods.length > 0;
+        return { ...country, available, availableMethods: available ? availableMethods : [] };
+      }),
     });
   } catch (error) {
     console.error('[NelsiusPay] Catalogue des pays:', error.message);
@@ -2434,9 +2451,17 @@ app.post('/api/nelsiuspay/checkout', checkAuth, async (req, res) => {
   const uid = req.user.uid;
   const { amount, currency } = req.body;
   const checkoutCountry=String(req.body?.country||req.body?.countryCode||'CM').trim().toUpperCase();
-  const availabilitySettings=await readAvailabilitySettings().catch(()=>({}));
-  const paymentRule=availabilitySettings.payment_card||{};
-  if(paymentRule.enabled===false||paymentRule.blockedCountries?.includes(checkoutCountry))return res.status(503).json({success:false,unavailable:true,countryUnavailable:true,error:'Le paiement par carte / PayPal est momentanément indisponible dans ce pays.'});
+  let availabilitySettings;
+  try {
+    availabilitySettings = await readAvailabilitySettings();
+  } catch (availabilityError) {
+    console.error('[NelsiusPay] Vérification de disponibilité impossible:', availabilityError?.message || availabilityError);
+    return res.status(503).json({ success: false, unavailable: true, error: 'Impossible de vérifier la disponibilité du paiement. Réessayez dans quelques instants.' });
+  }
+  const paymentRule = availabilitySettings.payment_card || {};
+  if (paymentRule.enabled === false || (paymentRule.blockedCountries || []).includes(checkoutCountry)) {
+    return res.status(503).json({ success: false, unavailable: true, countryUnavailable: true, error: 'Le paiement par carte / PayPal est momentanément indisponible dans ce pays.' });
+  }
   const requestedMethods=paymentRule.countryMethods?.[checkoutCountry];
   if(Array.isArray(requestedMethods)&&!requestedMethods.length)return res.status(503).json({success:false,unavailable:true,error:'Aucun moyen de paiement n’est activé dans ce pays.'});
 
@@ -3235,12 +3260,15 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
 app.get('/api/ashtechpay/countries', checkAuth, async (req, res) => {
   try {
     const [countries,settings]=await Promise.all([getAshtechCountries(false,true),readAvailabilitySettings()]);
-    const rule=settings.payment_ashtech||{};
-    const decorated=countries.map(country=>{
-      const blockedOperators=Array.isArray(rule.blockedOperators?.[country.code])?rule.blockedOperators[country.code]:[];
-      const selectedOperators=Array.isArray(rule.countryMethods?.[country.code])?rule.countryMethods[country.code]:null;
-      const availableOperators=country.operators.filter(operator=>!blockedOperators.includes(operator)&&(!selectedOperators||selectedOperators.includes(operator)));
-      return {...country,available:!rule.blockedCountries?.includes(country.code),blockedOperators,availableOperators};
+    const rule = settings.payment_ashtech || {};
+    const sourceEnabled = rule.enabled !== false;
+    const decorated = countries.map(country => {
+      const blockedOperators = Array.isArray(rule.blockedOperators?.[country.code]) ? rule.blockedOperators[country.code] : [];
+      const selectedOperators = Array.isArray(rule.countryMethods?.[country.code]) ? rule.countryMethods[country.code] : null;
+      const countryAllowed = sourceEnabled && !(rule.blockedCountries || []).includes(country.code);
+      const availableOperators = countryAllowed ? country.operators.filter(operator =>
+        !blockedOperators.includes(operator) && (!selectedOperators || selectedOperators.includes(operator))) : [];
+      return { ...country, available: countryAllowed && availableOperators.length > 0, blockedOperators, availableOperators };
     });
     res.set('Cache-Control','no-store, no-cache, must-revalidate, private');
     return res.json({success:true,countries:decorated,stale:!!ashtechCountriesCache.stale});

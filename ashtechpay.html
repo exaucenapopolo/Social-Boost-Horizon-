@@ -76,7 +76,7 @@
     @keyframes spin{to{transform:rotate(360deg)}}
     @media(max-width:560px){header{height:64px;padding:0 15px}.brand{font-size:.78rem}.brand img{width:34px;height:34px}.back{font-size:.8rem}main{margin-top:22px}.grid{grid-template-columns:1fr;gap:0}.field.full{grid-column:auto}.balance strong{font-size:1.1rem}}
   </style>
-  <script src="availability.js" defer></script>
+  <script src="availability.js?v=20261210-availability" defer></script>
 </head>
 <body>
   <header>
@@ -275,17 +275,22 @@
         const country = countries.find(row => row.code === code);
         const select = $('operatorSelect');
         select.innerHTML = '';
-        if (!country || !country.operators.length) {
-          select.innerHTML = '<option value="">Aucun opérateur disponible</option>';
+        const visibleOperators = country && Array.isArray(country.availableOperators)
+          ? country.availableOperators : (country?.operators || []);
+        if (!country || !visibleOperators.length) {
+          select.innerHTML = '<option value="">Aucun opérateur disponible dans ce pays</option>';
           select.disabled = true;
           $('currencyLabel').textContent = '—';
-              return;
+          return;
         }
         select.disabled = false;
         select.appendChild(new Option('Sélectionnez un opérateur', ''));
-        const visibleOperators=Array.isArray(country.availableOperators)?country.availableOperators:country.operators;
-      const blockedOperators=new Set(country.blockedOperators||[]);
-      visibleOperators.forEach(name=>{const option=new Option(name,name);option.disabled=blockedOperators.has(name);select.appendChild(option);});
+        const blockedOperators = new Set(country.blockedOperators || []);
+        visibleOperators.forEach(name => {
+          const option = new Option(name, name);
+          option.disabled = blockedOperators.has(name);
+          select.appendChild(option);
+        });
         const savedOperator = preferredOperator || readPaymentPreferences().operator || '';
         if (country.operators.includes(savedOperator)) select.value = savedOperator;
         $('currencyLabel').textContent = countryCurrencyLabel(country.currency);

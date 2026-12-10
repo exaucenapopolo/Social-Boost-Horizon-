@@ -87,30 +87,56 @@
     'paiement-carte':'payment_card','fonds':'payment_cameroon','paid':'payment_africa','ashtechpay':'payment_ashtech'
   });
   function applyCountryRestrictions(item) {
-    if(!item)return;
-    const blocked=new Set((item.blockedCountries||[]).map(code=>String(code).toUpperCase()));
-    document.querySelectorAll('#country,#countrySelect').forEach(select=>{
-      Array.from(select.options||[]).forEach(option=>{
-        const code=String(option.value||'').trim().toUpperCase();
-        if(!/^[A-Z]{2}$/.test(code))return;
-        const unavailable=blocked.has(code);
-        if(unavailable){if(!option.dataset.sbhOriginalLabel)option.dataset.sbhOriginalLabel=option.textContent;option.disabled=true;option.textContent=option.dataset.sbhOriginalLabel+' · Indisponible';}
-        else{option.disabled=false;if(option.dataset.sbhOriginalLabel)option.textContent=option.dataset.sbhOriginalLabel;}
+    if (!item) return;
+    const blocked = new Set((item.blockedCountries || []).map(code => String(code || '').trim().toUpperCase()));
+
+    document.querySelectorAll('#country,#countrySelect').forEach(select => {
+      Array.from(select.options || []).forEach(option => {
+        const code = String(option.value || '').trim().toUpperCase();
+        if (!/^[A-Z]{2}$/.test(code)) return;
+
+        const unavailable = blocked.has(code);
+        if (unavailable) {
+          const originalLabel = option.dataset.sbhOriginalLabel
+            || option.textContent.replace(/\s+· Indisponible$/, '');
+          option.dataset.sbhOriginalLabel = originalLabel;
+          option.disabled = true;
+          const disabledLabel = originalLabel + ' · Indisponible';
+          if (option.textContent !== disabledLabel) option.textContent = disabledLabel;
+        } else {
+          option.disabled = false;
+          if (option.dataset.sbhOriginalLabel) {
+            const originalLabel = option.dataset.sbhOriginalLabel;
+            if (option.textContent !== originalLabel) option.textContent = originalLabel;
+            delete option.dataset.sbhOriginalLabel;
+          }
+        }
       });
-      if(select.value&&blocked.has(String(select.value).toUpperCase())){
-        const fallback=Array.from(select.options).find(option=>option.value&&!option.disabled);
-        if(fallback)select.value=fallback.value;
+
+      if (select.value && blocked.has(String(select.value).trim().toUpperCase())) {
+        const fallback = Array.from(select.options || []).find(option => option.value && !option.disabled);
+        if (fallback && select.value !== fallback.value) {
+          select.value = fallback.value;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        }
       }
     });
-    document.querySelectorAll('.country-item[data-code]').forEach(element=>{
-      const unavailable=blocked.has(String(element.dataset.code||'').toUpperCase());
-      element.classList.toggle('sbh-country-unavailable',unavailable);
-      element.dataset.maintenanceEnabled=unavailable?'false':'true';
-      element.setAttribute('aria-disabled',unavailable?'true':'false');
-      element.title=unavailable?'Ce pays est temporairement indisponible pour ce moyen de paiement.':'';
-      let badge=element.querySelector('.sbh-country-status');
-      if(unavailable&&!badge){badge=document.createElement('span');badge.className='sbh-country-status';badge.textContent='Indisponible';element.appendChild(badge);}
-      else if(!unavailable&&badge)badge.remove();
+
+    document.querySelectorAll('.country-item[data-code]').forEach(element => {
+      const unavailable = blocked.has(String(element.dataset.code || '').trim().toUpperCase());
+      element.classList.toggle('sbh-country-unavailable', unavailable);
+      element.dataset.maintenanceEnabled = unavailable ? 'false' : 'true';
+      element.setAttribute('aria-disabled', unavailable ? 'true' : 'false');
+      element.title = unavailable ? 'Ce pays est temporairement indisponible pour ce moyen de paiement.' : '';
+      let badge = element.querySelector('.sbh-country-status');
+      if (unavailable && !badge) {
+        badge = document.createElement('span');
+        badge.className = 'sbh-country-status';
+        badge.textContent = 'Indisponible';
+        element.appendChild(badge);
+      } else if (!unavailable && badge) {
+        badge.remove();
+      }
     });
   }
   function observeCountryControls(item) {
@@ -125,7 +151,7 @@
     },true);
   }
 
-  function applyDashboard(items)
+  function applyDashboard(items) {
     document.querySelectorAll('[data-maintenance-key]').forEach(element => {
       const item = items[element.dataset.maintenanceKey];
       if (!item) return;
