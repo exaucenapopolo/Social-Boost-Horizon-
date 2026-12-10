@@ -959,6 +959,82 @@
                 <div class="input-hint">Nombre de commentaires : <strong id="commentsCountValue">0</strong></div>
             </div>
 
+            <!-- Champs SMMWiz spéciaux (cachés par défaut) -->
+            <div id="usernamesGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-users"></i> Usernames (un par ligne)</label>
+                <textarea id="usernamesInput" rows="3" placeholder="user1&#10;user2&#10;user3"></textarea>
+            </div>
+
+            <div id="hashtagsGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-hashtag"></i> Hashtags (un par ligne)</label>
+                <textarea id="hashtagsInput" rows="3" placeholder="#hashtag1&#10;#hashtag2"></textarea>
+            </div>
+
+            <div id="hashtagGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-hashtag"></i> Hashtag unique</label>
+                <input type="text" id="hashtagInput" placeholder="#votrehashtag">
+            </div>
+
+            <div id="usernameGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-user"></i> Username unique</label>
+                <input type="text" id="usernameInput" placeholder="@username">
+            </div>
+
+            <div id="mediaGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-image"></i> Media URL</label>
+                <input type="url" id="mediaInput" placeholder="https://instagram.com/p/...">
+            </div>
+
+            <div id="answerNumberGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-check-circle"></i> Numéro de réponse</label>
+                <input type="number" id="answerNumberInput" placeholder="1, 2, 3...">
+            </div>
+
+            <div id="groupsGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-layer-group"></i> Groupes (un par ligne)</label>
+                <textarea id="groupsInput" rows="3" placeholder="groupe1&#10;groupe2"></textarea>
+            </div>
+
+            <div id="runsGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-play-circle"></i> Runs</label>
+                <input type="number" id="runsInput" placeholder="Nombre de runs">
+            </div>
+
+            <div id="intervalGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-clock"></i> Intervalle (minutes)</label>
+                <input type="number" id="intervalInput" placeholder="Ex: 5">
+            </div>
+
+            <div id="trafficCountryGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-globe"></i> Pays cible</label>
+                <input type="text" id="trafficCountryInput" placeholder="Ex: France, Cameroun...">
+            </div>
+
+            <div id="trafficDeviceGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-mobile-alt"></i> Appareil</label>
+                <select id="trafficDeviceInput" style="width:100%; padding:14px 18px; background:rgba(255,255,255,0.04); border:1px solid var(--border-subtle); border-radius:14px; color:#fff; font-size:0.92rem;">
+                    <option value="">-- Sélectionner --</option>
+                    <option value="Desktop">Desktop</option>
+                    <option value="Mobile">Mobile</option>
+                    <option value="Tablet">Tablet</option>
+                </select>
+            </div>
+
+            <div id="trafficTypeGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-chart-line"></i> Type de trafic</label>
+                <input type="text" id="trafficTypeInput" placeholder="Ex: natural, direct...">
+            </div>
+
+            <div id="googleKeywordGroup" class="form-group" style="display:none;">
+                <label><i class="fab fa-google"></i> Mot-clé Google</label>
+                <input type="text" id="googleKeywordInput" placeholder="Mot-clé de recherche">
+            </div>
+
+            <div id="referringUrlGroup" class="form-group" style="display:none;">
+                <label><i class="fas fa-external-link-alt"></i> URL de référence</label>
+                <input type="url" id="referringUrlInput" placeholder="https://exemple.com">
+            </div>
+
             <div class="form-group" id="quantityGroup">
                 <label><i class="fas fa-sort-numeric-up"></i> Quantité souhaitée</label>
                 <input type="number" id="orderQuantity" placeholder="Ex: 100" required>
@@ -1555,6 +1631,36 @@
     }
 
     /**
+     * Normalise un service SMMWiz pour le format frontend
+     */
+    function normalizeSmmWizService(s) {
+        const svc = {
+            id: 'smmwiz:' + s.id,
+            provider: 'smmwiz',
+            providerServiceId: s.id,
+            name: s.name || '',
+            category: s.category || '',
+            type: s.type || 'Default',
+            min: Number(s.min) || 0,
+            max: Number(s.max) || 0,
+            priceXAF: Number(s.priceXAF) || 0,
+            rate: Number(s.rate) || 0,
+            refill: !!s.refill,
+            cancel: !!s.cancel,
+            desc: s.desc || '',
+            pricingMode: s.pricingMode || 'per_1000',
+            quality: s.quality || '',
+            isPerOne: s.pricingMode === 'per_unit',
+            isPackage: s.pricingMode === 'package'
+        };
+        svc.platform = detectPlatform(svc);
+        svc.serviceType = detectServiceType(svc.name);
+        svc.translatedName = translateServiceName(svc.name);
+        svc.qualityKey = detectQuality(svc);
+        return svc;
+    }
+
+    /**
      * Normalise un service MTP pour le format frontend
      */
     function normalizeMtpService(s) {
@@ -1586,16 +1692,41 @@
 
     async function loadServices() {
         try {
-            servicesCount.textContent = 'Chargement des services MTP...';
+            servicesCount.textContent = 'Chargement des services...';
             renderSkeletons();
-            const response = await fetch(BACKEND_URL + '/api/mtp/services', { cache: 'no-store' });
-            const result = await response.json().catch(() => ({}));
-            if (!response.ok || result.success !== true || !Array.isArray(result.services)) {
-                throw new Error(result.error || 'Impossible de charger les services MTP.');
+
+            // Chargement parallèle MTP + SMMWiz
+            const [mtpResult, smmwizResult] = await Promise.allSettled([
+                fetch(BACKEND_URL + '/api/mtp/services').then(r => r.json()),
+                fetch(BACKEND_URL + '/api/smmwiz/services').then(r => r.json())
+            ]);
+
+            let mtpServices = [];
+            let smmwizServices = [];
+
+            if (mtpResult.status === 'fulfilled' && mtpResult.value.success) {
+                mtpServices = (mtpResult.value.services || []).map(normalizeMtpService);
+            } else {
+                console.warn('MTP services unavailable:', mtpResult.reason || mtpResult.value?.error);
             }
-            allServices = result.services.map(normalizeMtpService);
-            if (!allServices.length) throw new Error('Aucun service MTP disponible pour le moment.');
+
+            if (smmwizResult.status === 'fulfilled' && smmwizResult.value.success) {
+                smmwizServices = (smmwizResult.value.services || []).map(normalizeSmmWizService);
+            } else {
+                console.warn('SMMWiz services unavailable:', smmwizResult.reason || smmwizResult.value?.error);
+            }
+
+            // Si les deux échouent, afficher l'erreur
+            if (!mtpServices.length && !smmwizServices.length) {
+                throw new Error('Aucun service disponible');
+            }
+
+            // Fusion (MTP + SMMWiz)
+            allServices = [...mtpServices, ...smmwizServices];
+
+            // Tri initial par prix croissant (obligatoire)
             allServices.sort((a, b) => a.priceXAF - b.priceXAF);
+
             renderPlatforms();
             restorePreferences();
             applyIncomingOrderShare();
@@ -1603,14 +1734,15 @@
             filterAndRenderServices();
             renderRecentOrders();
             renderFavorites();
-        } catch (error) {
-            console.error('[MTP] Chargement des services:', error);
+        } catch (e) {
+            console.error('loadServices:', e);
             servicesCount.textContent = 'Erreur de chargement';
-            grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:60px;color:#EF4444;">'
-                + '<i class="fas fa-exclamation-triangle" style="font-size:3rem;opacity:.5;"></i>'
-                + '<p style="margin-top:16px;">Impossible de charger le catalogue MTP.<br>Actualisez la page ou réessayez plus tard.</p>'
-                + '<button type="button" onclick="window.location.reload()" style="margin-top:16px;padding:10px 24px;background:var(--purple);border:none;border-radius:30px;color:#fff;cursor:pointer;font-weight:600;font-family:inherit;">'
-                + '<i class="fas fa-redo"></i> Réessayer</button></div>';
+            grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:60px; color:#EF4444;">'
+                + '<i class="fas fa-exclamation-triangle" style="font-size:3rem; opacity:0.5;"></i>'
+                + '<p style="margin-top:16px;">Impossible de charger les services.<br>Actualisez la page ou réessayez plus tard.</p>'
+                + '<button type="button" onclick="window.location.reload()" style="margin-top:16px; padding:10px 24px; background:var(--purple); border:none; border-radius:30px; color:#fff; cursor:pointer; font-weight:600; font-family:inherit;">'
+                + '<i class="fas fa-redo"></i> Réessayer</button>'
+                + '</div>';
         }
     }
 
@@ -1744,7 +1876,7 @@
         const isFav = favorites.has(s.id);
         const minFmt = Number(s.min).toLocaleString('fr-FR');
         const maxFmt = Number(s.max).toLocaleString('fr-FR');
-        const providerBadge = '<span class="provider-badge mtp">M</span>';
+        const providerBadge = s.provider === 'smmwiz' ? '<span class="provider-badge smmwiz">W</span>' : '<span class="provider-badge mtp">M</span>';
         
         return '<div class="service-card" data-id="' + s.id + '">'
             + '<div class="quality-stripe ' + q + '"></div>'
@@ -1928,7 +2060,7 @@
 
     function renderQuickItem(s, kind) {
         const priceBase = getPriceBase(s);
-        const providerBadge = '<span class="provider-badge mtp" style="width:14px;height:14px;font-size:0.5rem;">M</span>';
+        const providerBadge = s.provider === 'smmwiz' ? '<span class="provider-badge smmwiz" style="width:14px;height:14px;font-size:0.5rem;">W</span>' : '<span class="provider-badge mtp" style="width:14px;height:14px;font-size:0.5rem;">M</span>';
         return '<div class="quick-item" data-quick-id="' + s.id + '" data-quick-kind="' + kind + '">'
             + '<span class="qi-icon">' + getPlatformLogoHTML(s.platform, 26) + '</span>'
             + '<div class="qi-body">'
@@ -2176,7 +2308,9 @@
     // ===================================================================
     orderForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (!selectedService || !userId) { notify('Erreur service/utilisateur', 'error'); return; }
+        if (!selectedService) { notify('Sélectionnez un service.', 'error'); return; }
+        if (!auth.currentUser) { window.SBHOrderAccess?.requireAccount(); return; }
+        userId = auth.currentUser.uid;
 
         const link = orderLink.value.trim();
         let qty, comments = null;
@@ -2206,12 +2340,14 @@
         }
 
         const total = computeTotal(selectedService, qty);
-        if (total > userBalance) { notify('Solde insuffisant (' + formatPrice(total) + ' requis)', 'error'); return; }
+        if (total > userBalance) { window.SBHOrderAccess?.openDeposit(); return; }
 
         submitBtn.disabled = true;
         submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Traitement...';
 
         const orderedService = selectedService;
+        const isSmmWiz = orderedService.provider === 'smmwiz';
+
         try {
             if (!auth.currentUser) {
                 throw new Error('Votre session a expiré. Reconnectez-vous puis réessayez.');
@@ -2224,7 +2360,25 @@
             };
             if (comments) payload.comments = comments;
 
-            const endpoint = '/api/mtp/order';
+            // Champs SMMWiz spéciaux
+            if (isSmmWiz) {
+                if (usernamesInput.value.trim()) payload.usernames = usernamesInput.value.trim();
+                if (hashtagsInput.value.trim()) payload.hashtags = hashtagsInput.value.trim();
+                if (hashtagInput.value.trim()) payload.hashtag = hashtagInput.value.trim();
+                if (usernameInput.value.trim()) payload.username = usernameInput.value.trim();
+                if (mediaInput.value.trim()) payload.media = mediaInput.value.trim();
+                if (answerNumberInput.value.trim()) payload.answer_number = answerNumberInput.value.trim();
+                if (groupsInput.value.trim()) payload.groups = groupsInput.value.trim();
+                if (runsInput.value.trim()) payload.runs = runsInput.value.trim();
+                if (intervalInput.value.trim()) payload.interval = intervalInput.value.trim();
+                if (trafficCountryInput.value.trim()) payload.country = trafficCountryInput.value.trim();
+                if (trafficDeviceInput.value) payload.device = trafficDeviceInput.value;
+                if (trafficTypeInput.value.trim()) payload.type_of_traffic = trafficTypeInput.value.trim();
+                if (googleKeywordInput.value.trim()) payload.google_keyword = googleKeywordInput.value.trim();
+                if (referringUrlInput.value.trim()) payload.referring_url = referringUrlInput.value.trim();
+            }
+
+            const endpoint = isSmmWiz ? '/api/smmwiz/order' : '/api/mtp/order';
 
             const res = await fetch(BACKEND_URL + endpoint, {
                 method: 'POST',
@@ -2249,7 +2403,8 @@
 
             closeOrderPanel();
             orderForm.reset();
-                showSuccessModal(data.orderId, orderedService, qty, total, userBalance);
+            hideAllSmmWizFields();
+            showSuccessModal(data.orderId, orderedService, qty, total, userBalance);
             playSound('success');
         } catch (err) {
             notify(err.message || 'Erreur inconnue', 'error');
@@ -2438,27 +2593,29 @@
     auth.onAuthStateChanged(async (user) => {
         if (user) {
             userId = user.uid;
-            loadFavoritesLocal();
-            loadRecentOrdersLocal();
-            loadFavoritesRemote();
+            loadFavoritesLocal(); loadRecentOrdersLocal(); loadFavoritesRemote();
             db.collection('users').doc(userId).onSnapshot(doc => {
                 if (doc.exists) {
                     const d = doc.data();
-                    userBalance = d.balance || 0;
+                    userBalance = Number(d.balance || 0);
                     const country = d.country || 'Cameroun';
                     userCurrency = CURRENCY_CONFIG[country] || CURRENCY_CONFIG['Cameroun'];
                     document.getElementById('userBalance').textContent = formatPrice(userBalance);
                     balanceBefore.textContent = formatPrice(userBalance);
-
                 }
-            }, err => { console.warn('user snapshot error', err); });
-            loadServices();
+            }, err => console.warn('user snapshot error', err));
         } else {
-            window.location.href = 'login.html';
+            userId = null;
+            userBalance = 0;
+            document.getElementById('userBalance').textContent = 'Connectez-vous pour commander';
+            balanceBefore.textContent = formatPrice(0);
         }
+        loadServices();
     });
+
 
 })();
 </script>
+<script src="order-access.js?v=20261210-1" defer></script>
 </body>
 </html>
