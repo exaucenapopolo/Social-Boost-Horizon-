@@ -12,6 +12,19 @@
     'commande-avancee': 'order_advanced'
   });
 
+  const COUNTRY_PAGE_KEYS = Object.freeze({
+    'paiement-carte':'payment_card',
+    'fonds':'payment_cameroon',
+    'paid':'payment_africa',
+    'ashtechpay':'payment_ashtech'
+  });
+
+  let activeCountryRule = null;
+  let countryObserver = null;
+  let lastItems = null;
+  let refreshInFlight = false;
+  const previousInlineStyles = new WeakMap();
+
   function addStyles() {
     if (document.getElementById('sbhAvailabilityStyles')) return;
     const style = document.createElement('style');
@@ -20,8 +33,10 @@
       '.sbh-maintenance-choice{opacity:.84!important;filter:saturate(.5);cursor:not-allowed!important;position:relative;border:1px solid rgba(248,113,113,.78)!important;background:rgba(127,29,29,.10)!important;box-shadow:inset 3px 0 0 rgba(248,113,113,.65)!important}',
       '.sbh-maintenance-choice .pm-body,.sbh-maintenance-choice .card-content,.sbh-maintenance-choice .modal-option-content,.sbh-maintenance-choice > div:not(.pm-icon){filter:blur(1.35px);opacity:.48}',
       '.sbh-country-unavailable{opacity:.38!important;filter:grayscale(1)!important;cursor:not-allowed!important;pointer-events:none!important;position:relative}',
+      '.sbh-country-unverified{opacity:.45!important;filter:grayscale(1)!important;pointer-events:none!important}',
       '.sbh-country-status{display:inline-flex;align-items:center;margin-left:auto;padding:3px 7px;border-radius:20px;background:rgba(153,27,27,.9);color:#fff;font-size:.62rem;font-weight:800}',
       '.sbh-maintenance-choice .sbh-maintenance-badge{position:absolute;right:34px;bottom:8px;z-index:3;display:inline-flex;align-items:center;gap:5px;margin:0;padding:5px 9px;border-radius:30px;background:rgba(153,27,27,.94);border:1px solid rgba(248,113,113,.85);color:#fff;font-size:.68rem;font-weight:800;letter-spacing:.02em;box-shadow:0 3px 12px rgba(0,0,0,.28)}',
+      '.sbh-availability-warning{position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:2147483000;max-width:calc(100vw - 24px);padding:10px 15px;border:1px solid rgba(248,191,36,.55);border-radius:12px;background:#292014;color:#fff;font:600 12px/1.45 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.35);text-align:center}',
       '.sbh-maintenance-overlay{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:22px;background:rgba(5,8,13,.48);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}',
       '.sbh-maintenance-card{width:min(100%,480px);padding:clamp(24px,5vw,38px);border:1px solid rgba(248,113,113,.6);border-radius:22px;background:linear-gradient(145deg,#2b171d,#12171e);box-shadow:0 24px 90px rgba(0,0,0,.65);text-align:center;color:#f4f6f8;font-family:Inter,system-ui,sans-serif}',
       '.sbh-maintenance-icon{width:66px;height:66px;margin:0 auto 18px;border-radius:20px;display:grid;place-items:center;background:rgba(185,28,28,.24);color:#fb7185;font-size:1.6rem}',
@@ -33,7 +48,7 @@
     document.head.appendChild(style);
   }
 
-  function disableChoice(element, item) {
+  function disableChoice(element, item, badgeText) {
     if (!element) return;
     element.classList.add('sbh-maintenance-choice');
     element.dataset.maintenanceEnabled = 'false';
@@ -43,9 +58,9 @@
     if (!badge) {
       badge = document.createElement('span');
       badge.className = 'sbh-maintenance-badge';
-      badge.innerHTML = '<i class="fas fa-tools" aria-hidden="true"></i> Indisponible · Maintenance';
       element.appendChild(badge);
     }
+    badge.innerHTML = '<i class="fas fa-tools" aria-hidden="true"></i> ' + (badgeText || 'Indisponible · Maintenance');
   }
 
   function enableChoice(element) {
@@ -83,34 +98,67 @@
     });
   }
 
-  const COUNTRY_PAGE_KEYS = Object.freeze({
-    'paiement-carte':'payment_card','fonds':'payment_cameroon','paid':'payment_africa','ashtechpay':'payment_ashtech'
-  });
+  function applyDashboard(items) {
+    document.querySelectorAll('[data-maintenance-key]').forEach(element => {
+      const item = items[element.dataset.maintenanceKey];
+      if (!item || item.enabled === false) disableChoice(element, item || { message: 'Disponibilité non confirmée.' });
+      else enableChoice(element);
+    });
+    prioritizePaymentChoices();
+
+    if (window.__sbhAvailabilityChoiceHandlersBound) return;
+    window.__sbhAvailabilityChoiceHandlersBound = true;
+
+    document.addEventListener('click', event => {
+      const choice = event.target.closest('[data-maintenance-key]');
+      if (!choice || choice.dataset.maintenanceEnabled !== 'false') return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    }, true);
+
+    document.addEventListener('keydown', event => {
+      const choice = event.target.closest('[data-maintenance-key]');
+      if (!choice || choice.dataset.maintenanceEnabled !== 'false') return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  function restoreCountrySelects() {
+    document.querySelectorAll('#country,#countrySelect').forEach(select => {
+      if (select.dataset.sbhOriginalDisabled !== undefined) {
+        select.disabled = select.dataset.sbhOriginalDisabled === 'true';
+        delete select.dataset.sbhOriginalDisabled;
+      }
+      Array.from(select.options || []).forEach(option => {
+        if (option.dataset.sbhOriginalDisabled !== undefined) {
+          option.disabled = option.dataset.sbhOriginalDisabled === 'true';
+          delete option.dataset.sbhOriginalDisabled;
+        }
+      });
+    });
+    document.querySelectorAll('.country-item[data-code]').forEach(element => element.classList.remove('sbh-country-unverified'));
+  }
+
   function applyCountryRestrictions(item) {
     if (!item) return;
     const blocked = new Set((item.blockedCountries || []).map(code => String(code || '').trim().toUpperCase()));
 
     document.querySelectorAll('#country,#countrySelect').forEach(select => {
+      if (select.dataset.sbhOriginalDisabled === undefined) select.dataset.sbhOriginalDisabled = String(!!select.disabled);
+      select.disabled = select.dataset.sbhOriginalDisabled === 'true';
       Array.from(select.options || []).forEach(option => {
         const code = String(option.value || '').trim().toUpperCase();
         if (!/^[A-Z]{2}$/.test(code)) return;
-
+        if (option.dataset.sbhOriginalDisabled === undefined) option.dataset.sbhOriginalDisabled = String(!!option.disabled);
+        if (option.dataset.sbhOriginalLabel === undefined) option.dataset.sbhOriginalLabel = option.textContent.replace(/\s+· Indisponible$/, '');
         const unavailable = blocked.has(code);
-        if (unavailable) {
-          const originalLabel = option.dataset.sbhOriginalLabel
-            || option.textContent.replace(/\s+· Indisponible$/, '');
-          option.dataset.sbhOriginalLabel = originalLabel;
-          option.disabled = true;
-          const disabledLabel = originalLabel + ' · Indisponible';
-          if (option.textContent !== disabledLabel) option.textContent = disabledLabel;
-        } else {
-          option.disabled = false;
-          if (option.dataset.sbhOriginalLabel) {
-            const originalLabel = option.dataset.sbhOriginalLabel;
-            if (option.textContent !== originalLabel) option.textContent = originalLabel;
-            delete option.dataset.sbhOriginalLabel;
-          }
-        }
+        option.disabled = option.dataset.sbhOriginalDisabled === 'true' || unavailable;
+        const nextLabel = unavailable ? option.dataset.sbhOriginalLabel + ' · Indisponible' : option.dataset.sbhOriginalLabel;
+        if (option.textContent !== nextLabel) option.textContent = nextLabel;
       });
 
       if (select.value && blocked.has(String(select.value).trim().toUpperCase())) {
@@ -139,48 +187,71 @@
       }
     });
   }
-  function observeCountryControls(item) {
-    applyCountryRestrictions(item);
-    if(window.__sbhCountryObserver)window.__sbhCountryObserver.disconnect();
-    window.__sbhCountryObserver=new MutationObserver(()=>applyCountryRestrictions(item));
-    window.__sbhCountryObserver.observe(document.body,{childList:true,subtree:true});
-    document.addEventListener('click',event=>{
-      const blocked=event.target.closest('.country-item[data-maintenance-enabled="false"]');
-      if(!blocked)return;
-      event.preventDefault();event.stopPropagation();event.stopImmediatePropagation();
-    },true);
+
+  function setCountryControlsUnverified() {
+    document.querySelectorAll('#country,#countrySelect').forEach(select => {
+      if (select.dataset.sbhOriginalDisabled === undefined) select.dataset.sbhOriginalDisabled = String(!!select.disabled);
+      select.disabled = true;
+      Array.from(select.options || []).forEach(option => {
+        const code = String(option.value || '').trim().toUpperCase();
+        if (!/^[A-Z]{2}$/.test(code)) return;
+        if (option.dataset.sbhOriginalDisabled === undefined) option.dataset.sbhOriginalDisabled = String(!!option.disabled);
+        option.disabled = true;
+      });
+    });
+    document.querySelectorAll('.country-item[data-code]').forEach(element => element.classList.add('sbh-country-unverified'));
   }
 
-  function applyDashboard(items) {
-    document.querySelectorAll('[data-maintenance-key]').forEach(element => {
-      const item = items[element.dataset.maintenanceKey];
-      if (!item) return;
-      if (item.enabled === false) disableChoice(element, item);
-      else enableChoice(element);
-    });
-    prioritizePaymentChoices();
-
+  function bindCountryControls() {
+    if (window.__sbhAvailabilityCountryClickBound) return;
+    window.__sbhAvailabilityCountryClickBound = true;
     document.addEventListener('click', event => {
-      const choice = event.target.closest('[data-maintenance-key]');
-      if (!choice || choice.dataset.maintenanceEnabled !== 'false') return;
+      const blocked = event.target.closest('.country-item[data-maintenance-enabled="false"]');
+      if (!blocked) return;
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
     }, true);
-    document.addEventListener('keydown', event => {
-      const choice = event.target.closest('[data-maintenance-key]');
-      if (!choice || choice.dataset.maintenanceEnabled !== 'false') return;
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    }, true);
+  }
+
+  function observeCountryControls(item) {
+    activeCountryRule = item || null;
+    applyCountryRestrictions(activeCountryRule);
+    bindCountryControls();
+    if (countryObserver) countryObserver.disconnect();
+    if (document.body) {
+      countryObserver = new MutationObserver(() => {
+        if (activeCountryRule) applyCountryRestrictions(activeCountryRule);
+      });
+      countryObserver.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  function showAvailabilityWarning() {
+    addStyles();
+    if (document.getElementById('sbhAvailabilityWarning')) return;
+    const warning = document.createElement('div');
+    warning.id = 'sbhAvailabilityWarning';
+    warning.className = 'sbh-availability-warning';
+    warning.textContent = 'Vérification des disponibilités impossible. Les paiements sont temporairement bloqués par sécurité. Réessayez dans quelques instants.';
+    document.body.appendChild(warning);
+  }
+
+  function clearAvailabilityWarning() {
+    document.getElementById('sbhAvailabilityWarning')?.remove();
   }
 
   function showPageMaintenance(item) {
     addStyles();
+    if (document.getElementById('sbhMaintenanceOverlay')) return;
     document.body.style.overflow = 'hidden';
-    document.querySelectorAll('body > *:not(#sbhMaintenanceOverlay)').forEach(node => {
+    document.querySelectorAll('body > *:not(#sbhMaintenanceOverlay):not(#sbhAvailabilityWarning)').forEach(node => {
+      previousInlineStyles.set(node, {
+        filter: node.style.filter,
+        pointerEvents: node.style.pointerEvents,
+        userSelect: node.style.userSelect,
+        ariaHidden: node.getAttribute('aria-hidden')
+      });
       node.style.filter = 'blur(6px)';
       node.style.pointerEvents = 'none';
       node.style.userSelect = 'none';
@@ -206,35 +277,93 @@
     document.body.appendChild(overlay);
   }
 
+  function hidePageMaintenance() {
+    document.getElementById('sbhMaintenanceOverlay')?.remove();
+    document.body.style.overflow = '';
+    document.querySelectorAll('body > *').forEach(node => {
+      const previous = previousInlineStyles.get(node);
+      if (!previous) return;
+      node.style.filter = previous.filter;
+      node.style.pointerEvents = previous.pointerEvents;
+      node.style.userSelect = previous.userSelect;
+      if (previous.ariaHidden === null) node.removeAttribute('aria-hidden');
+      else node.setAttribute('aria-hidden', previous.ariaHidden);
+      previousInlineStyles.delete(node);
+    });
+  }
+
+  function applyItems(items, currentPage, pageKey) {
+    lastItems = items;
+    clearAvailabilityWarning();
+    restoreCountrySelects();
+    applyDashboard(items);
+
+    const pageRule = pageKey ? items[pageKey] : null;
+    if (pageRule && pageRule.enabled === false) showPageMaintenance(pageRule);
+    else hidePageMaintenance();
+
+    const paymentKey = COUNTRY_PAGE_KEYS[currentPage];
+    if (paymentKey && items[paymentKey]) observeCountryControls(items[paymentKey]);
+    else if (countryObserver) {
+      countryObserver.disconnect();
+      countryObserver = null;
+      activeCountryRule = null;
+    }
+  }
+
+  async function refreshAvailability(currentPage, pageKey) {
+    if (refreshInFlight) return false;
+    refreshInFlight = true;
+    try {
+      const response = await fetch('/api/availability?_sbh=' + Date.now(), {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache'
+        }
+      });
+      if (!response.ok) throw new Error('Réponse disponibilité HTTP ' + response.status);
+      const data = await response.json();
+      if (!data || data.success !== true || !data.items) throw new Error('Paramètres de disponibilité invalides.');
+      applyItems(data.items, currentPage, pageKey);
+      return true;
+    } catch (error) {
+      console.warn('[SBH Availability] Statut non vérifié :', error.message);
+      // Ne jamais afficher « disponible » sans confirmation fraîche du serveur.
+      addStyles();
+      showAvailabilityWarning();
+      document.querySelectorAll('[data-maintenance-key]').forEach(element => {
+        disableChoice(element, { message: 'Disponibilité impossible à vérifier. Réessayez dans quelques instants.' }, 'Vérification impossible');
+      });
+      if (COUNTRY_PAGE_KEYS[currentPage]) setCountryControlsUnverified();
+      return false;
+    } finally {
+      refreshInFlight = false;
+    }
+  }
+
   async function init() {
     const pathParts = window.location.pathname.split('/').filter(Boolean);
     let currentPage = String(pathParts[pathParts.length - 1] || '').toLowerCase();
     if (currentPage.endsWith('.html')) currentPage = currentPage.slice(0, -5);
     const pageKey = PAGE_AVAILABILITY[currentPage];
 
-    try {
-      const response = await fetch('/api/availability', {
-        method: 'GET',
-        cache: 'no-store',
-        headers: { Accept: 'application/json' }
-      });
-      if (!response.ok) throw new Error('Réponse disponibilité HTTP ' + response.status);
-      const data = await response.json();
-      if (!data || !data.success || !data.items) throw new Error('Paramètres de disponibilité invalides.');
+    await refreshAvailability(currentPage, pageKey);
 
-      if (pageKey && data.items[pageKey] && data.items[pageKey].enabled === false) {
-        showPageMaintenance(data.items[pageKey]);
-        return;
-      }
-      applyDashboard(data.items);
-      const paymentKey=COUNTRY_PAGE_KEYS[String(currentPage||'').toLowerCase()];
-      if(paymentKey&&data.items[paymentKey])observeCountryControls(data.items[paymentKey]);
-    } catch (error) {
-      // Une panne temporaire du service de disponibilité ne signifie pas que
-      // tous les moyens sont en maintenance. On conserve l’affichage normal ;
-      // les états explicitement enregistrés par l’administrateur restent appliqués
-      // dès que l’API répond à nouveau.
-      console.warn('[SBH Availability] Statut non vérifié, affichage normal conservé:', error.message);
+    // Une page ou une PWA déjà ouverte ne doit pas conserver l'ancien statut pendant des heures.
+    window.setInterval(() => {
+      if (document.visibilityState === 'visible') refreshAvailability(currentPage, pageKey);
+    }, 25000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') refreshAvailability(currentPage, pageKey);
+    });
+    window.addEventListener('pageshow', () => refreshAvailability(currentPage, pageKey));
+    window.addEventListener('focus', () => refreshAvailability(currentPage, pageKey));
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
     }
   }
 

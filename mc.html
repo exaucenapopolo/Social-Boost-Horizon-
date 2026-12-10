@@ -299,6 +299,17 @@ textarea.msg-area:focus{border-color:var(--gold)}
   .availability-country-settings,.availability-method-settings{grid-column:1/-1;display:grid;gap:7px}
   .availability-country-settings label,.availability-method-settings label{font-size:.74rem;color:var(--text-muted);font-weight:700}
   .availability-country-settings select,.availability-method-settings select{width:100%;min-height:42px;padding:8px;background:var(--bg);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font:inherit}
+  .availability-country-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:7px;align-items:center}
+  .availability-country-toolbar input[type="search"]{width:100%;min-width:0;min-height:38px;padding:8px 10px;background:var(--bg);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font:inherit;font-size:.78rem}
+  .availability-country-toolbar button{min-height:36px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);color:var(--text);font:inherit;font-size:.7rem;font-weight:700;cursor:pointer}
+  .availability-country-mode{display:flex;flex-wrap:wrap;gap:8px}
+  .availability-country-mode label{display:inline-flex;align-items:center;gap:7px;padding:9px 11px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);font-size:.76rem;font-weight:650;cursor:pointer}
+  .availability-country-mode input,.availability-country-option input{accent-color:var(--gold);width:17px;height:17px;flex:0 0 auto}
+  .availability-country-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:7px;max-height:210px;overflow:auto;padding:9px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
+  .availability-country-option{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 9px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);color:var(--text);font-size:.76rem;font-weight:550;cursor:pointer}
+  .availability-country-option span{min-width:0;overflow-wrap:anywhere}
+  .availability-country-option:has(input:checked){border-color:rgba(212,175,55,.65);background:rgba(212,175,55,.09)}
+  .availability-country-empty{padding:10px;border:1px dashed var(--border);border-radius:9px;color:var(--text-muted);font-size:.76rem}
   .availability-method-options{display:flex;flex-wrap:wrap;gap:8px}
   .availability-method-options label{display:inline-flex;align-items:center;gap:5px;padding:6px 9px;border:1px solid var(--border);border-radius:7px;font-weight:500}
   .availability-method-options input{accent-color:var(--gold)}
@@ -311,6 +322,7 @@ textarea.msg-area:focus{border-color:var(--gold)}
   .availability-message{width:100%;min-width:0;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:.77rem}
   .availability-item .btn{white-space:nowrap}
   @media(max-width:850px){.availability-item{grid-template-columns:1fr 1fr}.availability-message{grid-column:1/-1}.availability-item .btn{justify-self:end}}
+  @media(max-width:620px){.availability-country-toolbar{grid-template-columns:1fr 1fr}.availability-country-toolbar input[type="search"]{grid-column:1/-1}.availability-country-mode{display:grid;grid-template-columns:1fr}.availability-country-grid{grid-template-columns:repeat(2,minmax(0,1fr));max-height:230px}}
   @media(max-width:520px){.availability-item{grid-template-columns:1fr}.availability-message{grid-column:auto}.availability-item .btn{justify-self:stretch;width:100%}}
 </style>
 </head>
@@ -1295,28 +1307,87 @@ function renderAvailabilityGroup(containerId, keys) {
   container.innerHTML=rows.map(item=>{
     const enabled=item.enabled!==false,status=enabled?'Disponible':'En maintenance',color=enabled?'var(--green)':'var(--red)';
     const catalog=availabilityCatalog[item.key]||{countries:[],methods:[]},blocked=new Set(item.blockedCountries||[]);
-    const countries=(catalog.countries||[]).map(country=>{
-      const code=String(country.code||'').toUpperCase();
-      return '<option value="'+escAttr(code)+'" '+(blocked.has(code)?'selected':'')+'>'+esc(country.name||code)+' ('+esc(code)+')</option>';
+    const countryRows=(catalog.countries||[]).filter(country=>/^[A-Z]{2}$/.test(String(country.code||'').toUpperCase())).map(country=>{
+      const code=String(country.code||'').toUpperCase(),name=country.name||code;
+      return '<label class="availability-country-option" data-country-search-text="'+escAttr((name+' '+code).toLowerCase())+'">'+
+        '<input type="checkbox" data-availability-country-check value="'+escAttr(code)+'" '+(blocked.has(code)?'checked':'')+'>'+
+        '<span>'+esc(name)+' <small style="display:inline;color:var(--text-muted);">('+esc(code)+')</small></span></label>';
     }).join('');
+    const modeControls=countryRows
+      ? '<div class="availability-country-mode" role="group" aria-label="Action de disponibilité des pays">'+
+          '<label><input type="radio" name="availability-country-mode-'+escAttr(item.key)+'" data-availability-country-mode value="block-selected" checked> Bloquer les pays cochés</label>'+
+          '<label><input type="radio" name="availability-country-mode-'+escAttr(item.key)+'" data-availability-country-mode value="allow-selected"> Autoriser uniquement les pays cochés</label>'+
+        '</div>'+
+        '<div class="availability-country-toolbar">'+
+          '<input type="search" data-availability-country-search placeholder="Rechercher un pays…">'+
+          '<button type="button" data-availability-country-select-visible>Tout cocher</button>'+
+          '<button type="button" data-availability-country-clear-visible>Tout décocher</button>'+
+        '</div>'+
+        '<div class="availability-country-grid" data-availability-country-grid>'+countryRows+'</div>'+
+        '<small data-availability-country-help>Les pays cochés seront indisponibles. Les pays non cochés resteront disponibles.</small>'
+      : '<div class="availability-country-empty">Aucun catalogue de pays n’est disponible pour ce moyen de paiement.</div>';
     const methodCountries=(catalog.countries||[]).map(country=>'<option value="'+escAttr(country.code)+'">'+esc(country.name||country.code)+' ('+esc(country.code)+')</option>').join('');
     return '<div class="availability-item" data-availability-row="'+escAttr(item.key)+'">'+
       '<div class="availability-heading"><div><strong>'+esc(item.label)+'</strong><small>'+esc(item.page)+'</small></div>'+
       '<label class="availability-state" style="color:'+color+';"><input type="checkbox" data-availability-toggle="'+escAttr(item.key)+'" '+(enabled?'checked':'')+'><span>'+status+'</span></label></div>'+
       '<input class="availability-message" type="text" maxlength="180" data-availability-message="'+escAttr(item.key)+'" value="'+escAttr(item.message||'')+'" placeholder="Message affiché au client">'+
-      '<div class="availability-country-settings"><label>Pays indisponibles (sélection multiple)</label><select multiple size="5" data-availability-blocked-countries>'+countries+'</select><small>Les pays restent visibles sur le site, mais apparaissent grisés et ne peuvent pas être sélectionnés.</small></div>'+
+      '<div class="availability-country-settings"><label>Pays à bloquer ou à autoriser</label>'+modeControls+'</div>'+
       '<div class="availability-method-settings"><label>Moyens de paiement autorisés par pays</label><select data-availability-method-country>'+methodCountries+'</select><div class="availability-method-options" data-availability-method-options></div><small>Le catalogue est synchronisé avec le partenaire lorsqu’il expose cette information.</small></div>'+
-      '<button class="btn btn-outline btn-sm" type="button" onclick="saveAvailabilityItem(\''+escAttr(item.key)+'\')"><i class="fas fa-save"></i> Enregistrer</button></div>';
+      '<button class="btn btn-outline btn-sm" type="button" data-availability-save onclick="saveAvailabilityItem(\''+escAttr(item.key)+'\')"><i class="fas fa-save"></i> Enregistrer</button></div>';
   }).join('');
-  container.querySelectorAll('[data-availability-method-country]').forEach(select=>{
-    const row=select.closest('[data-availability-row]'),render=()=>renderAvailabilityMethodOptions(row,select.value);
-    select.addEventListener('change',render);render();
+
+  container.querySelectorAll('[data-availability-row]').forEach(row=>{
+    const select=row.querySelector('[data-availability-method-country]');
+    if(select){
+      const renderMethods=()=>renderAvailabilityMethodOptions(row,select.value);
+      select.addEventListener('change',renderMethods);renderMethods();
+    }
+
+    const countrySettings=row.querySelector('.availability-country-settings');
+    const countryChecks=()=>Array.from(row.querySelectorAll('[data-availability-country-check]'));
+    row.querySelectorAll('[data-availability-country-mode]').forEach(radio=>radio.addEventListener('change',()=>{
+      if(!radio.checked)return;
+      const checks=countryChecks(),all=checks.map(input=>input.value);
+      const previousMode=countrySettings.dataset.countryMode||'block-selected';
+      const selected=new Set(checks.filter(input=>input.checked).map(input=>input.value));
+      const blockedNow=previousMode==='allow-selected'?all.filter(code=>!selected.has(code)):Array.from(selected);
+      const nextSelected=radio.value==='allow-selected'?all.filter(code=>!blockedNow.includes(code)):blockedNow;
+      checks.forEach(input=>input.checked=nextSelected.includes(input.value));
+      countrySettings.dataset.countryMode=radio.value;
+      const help=row.querySelector('[data-availability-country-help]');
+      if(help)help.textContent=radio.value==='allow-selected'
+        ? 'Les pays cochés resteront disponibles. Tous les pays non cochés seront indisponibles.'
+        : 'Les pays cochés seront indisponibles. Les pays non cochés resteront disponibles.';
+    }));
+
+    const search=row.querySelector('[data-availability-country-search]');
+    if(search)search.addEventListener('input',()=>{
+      const term=search.value.trim().toLocaleLowerCase();
+      row.querySelectorAll('[data-availability-country-grid] .availability-country-option').forEach(option=>{
+        option.style.display=option.dataset.countrySearchText.includes(term)?'':'none';
+      });
+    });
+    const selectVisible=row.querySelector('[data-availability-country-select-visible]');
+    if(selectVisible)selectVisible.addEventListener('click',()=>{
+      row.querySelectorAll('[data-availability-country-grid] .availability-country-option').forEach(option=>{
+        if(option.style.display!=='none')option.querySelector('input').checked=true;
+      });
+    });
+    const clearVisible=row.querySelector('[data-availability-country-clear-visible]');
+    if(clearVisible)clearVisible.addEventListener('click',()=>{
+      row.querySelectorAll('[data-availability-country-grid] .availability-country-option').forEach(option=>{
+        if(option.style.display!=='none')option.querySelector('input').checked=false;
+      });
+    });
+    countrySettings.dataset.countryMode='block-selected';
+
+    const toggle=row.querySelector('[data-availability-toggle]');
+    if(toggle)toggle.addEventListener('change',()=>{
+      const label=toggle.closest('.availability-state'),text=label?.querySelector('span');
+      if(text)text.textContent=toggle.checked?'Disponible':'En maintenance';
+      if(label)label.style.color=toggle.checked?'var(--green)':'var(--red)';
+    });
   });
-  container.querySelectorAll('[data-availability-toggle]').forEach(input=>input.addEventListener('change',()=>{
-    const label=input.closest('.availability-state'),text=label?.querySelector('span');
-    if(text)text.textContent=input.checked?'Disponible':'En maintenance';
-    if(label)label.style.color=input.checked?'var(--green)':'var(--red)';
-  }));
 }
 function availabilityMethodLabel(value){
   const labels={orange_money:'Orange Money',mtn_money:'MTN Money',wave:'Wave',moov_money:'Moov Money',airtel_money:'Airtel Money',card:'Carte bancaire',paypal:'PayPal',crypto:'Cryptomonnaie','Swychr / AccountPE':'Swychr / AccountPE'};
@@ -1368,7 +1439,20 @@ async function saveAvailabilityItem(key){
   if(!item||!row)return;
   const enabled=!!row.querySelector('[data-availability-toggle]')?.checked;
   const message=row.querySelector('[data-availability-message]')?.value||'';
-  const blockedCountries=Array.from(row.querySelector('[data-availability-blocked-countries]')?.selectedOptions||[]).map(option=>option.value);
+
+  const countrySettings=row.querySelector('.availability-country-settings');
+  const countryChecks=Array.from(row.querySelectorAll('[data-availability-country-check]'));
+  const selectedCountries=new Set(countryChecks.filter(input=>input.checked).map(input=>input.value));
+  const countryMode=countrySettings?.dataset.countryMode||'block-selected';
+  const allCountryCodes=countryChecks.map(input=>input.value);
+  const knownCountryCodes=new Set(allCountryCodes);
+  const legacyBlocked=(item.blockedCountries||[]).filter(code=>!knownCountryCodes.has(code));
+  const blockedCountries=allCountryCodes.length
+    ? [...new Set([...legacyBlocked,...(countryMode==='allow-selected'
+      ? allCountryCodes.filter(code=>!selectedCountries.has(code))
+      : Array.from(selectedCountries))])]
+    : [...(item.blockedCountries||[])];
+
   const methodCountry=row.querySelector('[data-availability-method-country]')?.value||'';
   const countryMethods={...(item.countryMethods||{})},blockedOperators={...(item.blockedOperators||{})};
   if(methodCountry){
@@ -1378,6 +1462,7 @@ async function saveAvailabilityItem(key){
     const all=(key==='payment_ashtech'?(country?.operators||[]):(country?.methods?.length?country.methods:(catalog.methods||[])));
     if(all.length)blockedOperators[methodCountry]=all.filter(method=>!selected.includes(method));
   }
+
   const oldBlocked=new Set(item.blockedCountries||[]);
   const newlyBlocked=blockedCountries.filter(code=>!oldBlocked.has(code));
   let methodRemoved=false;
@@ -1389,13 +1474,13 @@ async function saveAvailabilityItem(key){
     methodRemoved=previous.some(method=>!current.includes(method));
   }
   const offerEmail=!enabled||newlyBlocked.length>0||methodRemoved;
-  const button=row.querySelector('button');
+  const button=row.querySelector('[data-availability-save]');
   if(button){button.disabled=true;button.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Enregistrement';}
   try{
     const data=await fetchAdmin('/availability',{method:'PUT',body:JSON.stringify({key,enabled,message,blockedCountries,blockedOperators,countryMethods})});
     availabilityItems=data.items||availabilityItems;
     renderAvailabilitySettings();
-    showToast(enabled?item.label+' a été mis à jour.':item.label+' est maintenant en maintenance.');
+    showToast('Disponibilité enregistrée pour '+item.label+'.');
     if(offerEmail)openAvailabilityEmailModal(item,{key,countryCodes:newlyBlocked,enabled,message});
   }catch(error){
     showError('Enregistrement : '+error.message);
