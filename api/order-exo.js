@@ -101,7 +101,8 @@ export default async function handler(req, res) {
         }
 
         const userData = userDoc.data();
-        let currentBalance = userData.balance || 0;
+        if (isResellerOrder && userData.isReseller !== true) return res.status(403).json({ success: false, error: 'Cette commande est réservée aux comptes revendeurs.' });
+        let currentBalance = Number(userData.balance || 0);
 
         const url = 'https://exosupplier.com/api/v2';
         const fetchServicesData = new URLSearchParams();
@@ -117,22 +118,37 @@ export default async function handler(req, res) {
         }
 
         // --- CORRECTION : Vérification du type (Custom Comments) insensible à la casse ---
-        const isCustomComments = String(service.type || '').toLowerCase().includes('custom comments');
-
-        // --- Calculs des prix ---
-        const EXCHANGE_RATE_USD_TO_XAF = 650;
-        const PROFIT_MULTIPLIER = 1.51;
-        const priceXAFPer1000 = parseFloat(service.rate) * EXCHANGE_RATE_USD_TO_XAF * PROFIT_MULTIPLIER;
-        
-        let finalQuantity = isCustomComments ? (comments ? comments.length : 0) : quantity;
-        
-        let cost = (priceXAFPer1000 / 1000) * finalQuantity;
-        let unitPrice = cost / finalQuantity; 
-        
+        const serviceType = String(service.type || '').toLowerCase();
+        const isCustomComments = serviceType.includes('custom comments');
+        const isPackage = serviceType.includes('package');
+        const isPerUnit = serviceType.includes('per unit') || serviceType.includes('per one') || serviceType.includes('per 1');
+        const EXCHANGE_RATE_USD_TO_XAF = Number(process.env.EXO_USD_TO_XAF) || 650;
+        const PROFIT_MULTIPLIER = Number(process.env.EXO_PROFIT_MULTIPLIER) || 1.51;
+        const rate = Number(service.rate);
+        if (!Number.isFinite(rate) || rate <= 0) return res.status(503).json({ success: false, error: 'Tarif du service indisponible.' });
+        const priceXAFPer1000 = Math.round(rate * EXCHANGE_RATE_USD_TO_XAF * PROFIT_MULTIPLIER);
+        const commentLines = Array.isArray(comments)
+            ? comments.map(value => String(value || '').trim()).filter(Boolean)
+            : String(comments || '').split('\\n').map(value => value.trim()).filter(Boolean);
+        const requestedQuantity = isCustomComments ? commentLines.length : Number(quantity);
+        const minQuantity = Math.max(1, Number.parseInt(service.min, 10) || 1);
+        const maxQuantity = Number.parseInt(service.max, 10) || 0;
+        const finalQuantity = isPackage ? 1 : requestedQuantity;
+        if (!isPackage && (!Number.isSafeInteger(finalQuantity) || finalQuantity < minQuantity || (maxQuantity > 0 && finalQuantity > maxQuantity))) {
+            return res.status(400).json({ success: false, error: 'Quantité invalide. Minimum : ' + minQuantity + (maxQuantity > 0 ? ' — Maximum : ' + maxQuantity : '') + '.' });
+        }
+        if (typeof link !== 'string' || !/^https?:\\/\\//i.test(link) || link.length > 800) {
+            return res.status(400).json({ success: false, error: 'Lien invalide.' });
+        }
+        const cost = isPackage
+            ? priceXAFPer1000
+            : (isPerUnit ? priceXAFPer1000 * finalQuantity : Math.round(priceXAFPer1000 * finalQuantity / 1000));
+        const unitPrice = Math.round(cost / finalQuantity);
+        if (!Number.isSafeInteger(cost) || cost <= 0) return res.status(503).json({ success: false, error: 'Impossible de calculer le tarif du service.' });
         let exactCustomerPrice = cost;
         let profitForReseller = 0;
 
-        if (isGuest && storeId && customerEmail) {
+        if (isGuest && storeId && customerEmail)        if (isGuest && storeId && customerEmail) {
             exactCustomerPrice = Math.round(cost * (1 + storeMargin / 100));
             profitForReseller = exactCustomerPrice - Math.round(cost);
             
@@ -158,18 +174,18 @@ export default async function handler(req, res) {
         
         // --- CORRECTION : Utilisation de la nouvelle constante sécurisée ---
         if (isCustomComments) {
-            orderData.append('comments', comments ? (Array.isArray(comments) ? comments.join('\n') : comments) : '');
-        } else {
-            orderData.append('quantity', quantity);
+            orderData.append('comments', commentLines.join('\\n'));
+        } else if (!isPackage) {
+            orderData.append('quantity', String(finalQuantity));
         }
 
         const orderRes = await fetch(url, { method: 'POST', body: orderData });
         const orderResult = await orderRes.json();
 
-        if (orderResult.error) {
+        if (!orderResult || orderResult.error || orderResult.order === undefined || orderResult.order === null || orderResult.order === '') {
             return res.status(400).json({ 
                 success: false, 
-                error: 'Erreur service momentanément indisponible, veillez contacter le support : ' + orderResult.error,
+                error: 'Erreur service momentanément indisponible, veillez contacter le support : ' + String(orderResult?.error || 'Commande non confirmée par le fournisseur.'),
                 adminContact: '+1 (423) 675-2034' 
             });
         }
