@@ -421,13 +421,27 @@
     // ══════════════════════════════════════════════════════
     let isRegistering = false;
 
+    function getPostAuthDestination() {
+      const raw = new URLSearchParams(window.location.search).get('returnTo');
+      if (!raw) return 'dashboard.html';
+      try {
+        const target = new URL(raw, window.location.origin);
+        const allowed = new Set(['dashboard.html','wallet.html','commander.html','commande-revendeur.html','commande-avancee.html','commande-automatique.html']);
+        const page = target.pathname.split('/').filter(Boolean).pop() || '';
+        if (target.origin !== window.location.origin || !allowed.has(page)) return 'dashboard.html';
+        return target.pathname + target.search + target.hash;
+      } catch (_) {
+        return 'dashboard.html';
+      }
+    }
+
     // FIX #2 : onAuthStateChanged vérifie !isRegistering
     //          Sans ça, dès que Firebase crée le compte,
     //          la page repart vers dashboard.html et la requête
     //          /api/register (et l'email) est annulée en vol.
     auth.onAuthStateChanged((user) => {
       if (user && !isRegistering) {
-        window.location.href = 'dashboard.html';
+        window.location.href = getPostAuthDestination();
       }
     });
 
@@ -683,7 +697,7 @@
         showNotification('🎉 Bienvenue ! Votre compte est prêt. Redirection...', 'success', 4000);
 
         // Maintenant on peut rediriger
-        setTimeout(() => { window.location.href = 'dashboard.html'; }, 3000);
+        setTimeout(() => { window.location.href = getPostAuthDestination(); }, 3000);
 
       } catch (error) {
         isRegistering = false;
@@ -726,7 +740,7 @@
         showNotification('🎉 Compte Google validé ! Redirection...', 'success', 4000);
 
         // Maintenant on peut rediriger
-        setTimeout(() => { window.location.href = 'dashboard.html'; }, 3000);
+        setTimeout(() => { window.location.href = getPostAuthDestination(); }, 3000);
 
       } catch (error) {
         isRegistering = false;
