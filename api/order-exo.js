@@ -147,7 +147,7 @@ export default async function handler(req, res) {
         const priceXAFPer1000 = Math.round(rate * EXCHANGE_RATE_USD_TO_XAF * PROFIT_MULTIPLIER);
         const commentLines = Array.isArray(comments)
             ? comments.map(value => String(value || '').trim()).filter(Boolean)
-            : String(comments || '').split('\\n').map(value => value.trim()).filter(Boolean);
+            : String(comments || '').split(/\r?\n/).map(value => value.trim()).filter(Boolean);
         const requestedQuantity = isCustomComments ? commentLines.length : Number(quantity);
         const minQuantity = Math.max(1, Number.parseInt(service.min, 10) || 1);
         const maxQuantity = Number.parseInt(service.max, 10) || 0;
@@ -155,7 +155,7 @@ export default async function handler(req, res) {
         if (!isPackage && (!Number.isSafeInteger(finalQuantity) || finalQuantity < minQuantity || (maxQuantity > 0 && finalQuantity > maxQuantity))) {
             return res.status(400).json({ success: false, error: 'Quantité invalide. Minimum : ' + minQuantity + (maxQuantity > 0 ? ' — Maximum : ' + maxQuantity : '') + '.' });
         }
-        if (typeof link !== 'string' || !/^https?:\\/\\//i.test(link) || link.length > 800) {
+        if (typeof link !== 'string' || !/^https?:\/\//i.test(link) || link.length > 800) {
             return res.status(400).json({ success: false, error: 'Lien invalide.' });
         }
         const cost = isPackage
