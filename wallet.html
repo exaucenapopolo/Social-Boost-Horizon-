@@ -1066,28 +1066,24 @@
       });
       closeTransferModal.addEventListener('click', () => transferModal.classList.remove('active'));
       confirmTransferBtn.addEventListener('click', async () => {
-        if (!currentUid || !selectedTransferTarget) return;
+        if (!currentUid || !selectedTransferTarget || !auth.currentUser) return;
         confirmTransferBtn.disabled = true;
         confirmTransferBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
         try {
-          const userRef = db.collection('users').doc(currentUid);
-          await db.runTransaction(async tx => {
-            const doc = await tx.get(userRef);
-            const data = doc.data();
-            const refBal = data.referralBalance || 0;
-            if (refBal <= 0) throw new Error('Aucun solde à transférer');
-            if (selectedTransferTarget === 'main') {
-              tx.update(userRef, { balance: (data.balance || 0) + refBal, referralBalance: 0 });
-            } else {
-              tx.update(userRef, { withdrawalBalance: (data.withdrawalBalance || 0) + refBal, referralBalance: 0 });
-            }
-            const txColRef = db.collection('fapshiTransactions').doc();
-            tx.set(txColRef, { userId: currentUid, date: firebase.firestore.FieldValue.serverTimestamp(), type: "Transfert", label: selectedTransferTarget === 'main' ? "Transfert vers solde principal" : "Transfert vers solde de retrait", amount: refBal });
+          const token = await auth.currentUser.getIdToken(true);
+          const response = await fetch('/api/wallet/transfer-referral', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+            body: JSON.stringify({ target: selectedTransferTarget })
           });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || result.success !== true) throw new Error(result.error || 'Transfert impossible.');
           transferModal.classList.remove('active');
           showNotification('Transfert réussi', 'success');
           loadActivities();
-        } catch(err) { showNotification('Erreur: ' + err.message, 'error'); }
+        } catch (err) {
+          showNotification('Erreur: ' + err.message, 'error');
+        }
         confirmTransferBtn.disabled = false;
         confirmTransferBtn.innerHTML = 'Confirmer';
       });
