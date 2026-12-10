@@ -884,6 +884,24 @@
           return 'Autre';
       }
 
+      function buildReorderUrl(order, page) {
+        const params = new URLSearchParams();
+        params.set('sbh_share', '1');
+        const values = {
+          serviceId: order.serviceId || order.exoServiceId || '',
+          serviceName: order.serviceName || order.service || '',
+          link: order.link || '',
+          quantity: order.quantity == null ? '' : String(order.quantity),
+          comments: order.comments || order.customComments || order.commentaires || '',
+          contactType: order.contactType || '',
+          contact: order.contact || order.contactInfo || ''
+        };
+        Object.entries(values).forEach(([key, value]) => {
+          if (value !== '' && value != null) params.set(key, String(value));
+        });
+        return page + '?' + params.toString();
+      }
+
       function displayOrders() {
         if (!ordersList) return;
         const ordersToShow = displayedOrders.slice(0, currentDisplayLimit);
@@ -1058,6 +1076,11 @@
                   <div class="comments-title"><i class="fas fa-comment"></i> Commentaires</div>
                   <div class="comments-content">${customComments}</div>
                 </div>` : ''}
+                <div class="order-reorder-action" style="margin:12px 0;">
+                  <button type="button" class="share-btn copy-share" onclick="event.stopPropagation(); window.location.href='${buildReorderUrl(order, (order.isResellerOrder || order.isReseller || order.resellerOrder) ? 'commande-revendeur.html' : 'commander.html')}'">
+                    <i class="fas fa-redo"></i> Recommander ce service
+                  </button>
+                </div>
                 ${shareOrder(shareData)}
                 
                 <div class="exo-actions">
@@ -1525,5 +1548,6 @@
       };
     });
   </script>
+<script src="order-sharing.js?v=20261210-2"></script>
 </body>
 </html>

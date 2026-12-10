@@ -725,6 +725,24 @@
       }
 
       // ── Rendu des commandes ──────────────────────────────────
+      function buildReorderUrl(order, page) {
+        const params = new URLSearchParams();
+        params.set('sbh_share', '1');
+        const values = {
+          serviceId: order.serviceId || order.exoServiceId || '',
+          serviceName: order.serviceName || order.service || '',
+          link: order.link || '',
+          quantity: order.quantity == null ? '' : String(order.quantity),
+          comments: order.comments || order.customComments || order.commentaires || '',
+          contactType: order.contactType || '',
+          contact: order.contact || order.contactInfo || ''
+        };
+        Object.entries(values).forEach(([key, value]) => {
+          if (value !== '' && value != null) params.set(key, String(value));
+        });
+        return page + '?' + params.toString();
+      }
+
       function renderOrders() {
         const filtered = applyFilter(orders, currentFilter);
         const sorted   = sortOrders(filtered, currentSort);
@@ -814,6 +832,11 @@
                 </div>
               </div>
 
+              <div class="order-reorder-action" style="margin:12px 0;">
+                <button type="button" class="action-btn action-btn-status" onclick="event.stopPropagation(); window.location.href='${buildReorderUrl(order, 'commande-automatique.html')}'">
+                  <i class="fas fa-redo"></i> Recommander ce service
+                </button>
+              </div>
               ${shareOrderHTML(order)}
             </div>`;
         }).join('');
@@ -952,5 +975,6 @@
       window.notify        = notify;
     });
   </script>
+<script src="order-sharing.js?v=20261210-2"></script>
 </body>
 </html>

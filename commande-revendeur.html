@@ -1439,6 +1439,7 @@
         });
 
         document.getElementById('totalServicesCount').textContent = totalServicesCount;
+        applyIncomingOrderShare();
 
       } catch (error) {
         container.innerHTML = `
@@ -1811,6 +1812,60 @@
           .catch(err => console.warn('[PWA] Service Worker échec:', err));
       });
     }
-  </script>
+  
+    function applyIncomingOrderShare() {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('sbh_share') !== '1') return;
+      const platform = params.get('platform') || '';
+      const category = params.get('category') || '';
+      if (platform && servicesData[platform]) selectPlatform(platform);
+      if (category && categorizedServices[category]) selectCategory(category);
+      const serviceId = params.get('serviceId') || '';
+      const serviceName = params.get('serviceName') || '';
+      let service = null, servicePlatform = '';
+      Object.keys(servicesData || {}).some(key => (servicesData[key] || []).some(item => {
+        if ((serviceId && String(item.id) === serviceId) || (serviceName && String(item.name || '').trim().toLowerCase() === serviceName.trim().toLowerCase())) {
+          service = item; servicePlatform = key; return true;
+        }
+        return false;
+      }));
+      if (service) {
+        if (selectedPlatform !== servicePlatform) selectPlatform(servicePlatform);
+        const serviceCategory = extractCategory(service.name);
+        if (selectedCategory !== serviceCategory) selectCategory(serviceCategory);
+        const serviceSelect = document.getElementById('serviceSelect');
+        serviceSelect.value = String(service.id);
+        serviceSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        const link = params.get('link') || '';
+        const quantity = params.get('quantity') || '';
+        const comments = params.get('comments') || '';
+        const qtyInput = document.getElementById('quantityInput');
+        if (link) document.getElementById('linkInput').value = link;
+        if ((service.isCustomComments || document.getElementById('serviceSelect').selectedOptions[0]?.dataset.isCustomComments === 'true') && comments) qtyInput.value = comments;
+        else if (quantity) qtyInput.value = quantity;
+        qtyInput.dispatchEvent(new Event('input', { bubbles: true }));
+        const contactType = params.get('contactType') || '';
+        if (contactType) {
+          const typeInput = document.getElementById('contactType');
+          if (typeInput) { typeInput.value = contactType; typeInput.dispatchEvent(new Event('change', { bubbles: true })); }
+        }
+        const contact = params.get('contact') || '';
+        if (contactType === 'email' && document.getElementById('emailInput')) document.getElementById('emailInput').value = contact;
+        else if (contactType === 'whatsapp' && document.getElementById('contactInput')) document.getElementById('contactInput').value = contact;
+      }
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+    window.SBH_ORDER_SHARE_ADAPTER = {
+      page: window.location.pathname.split('/').pop() || 'commander.html',
+      getState: () => ({
+        platform: selectedPlatform || '',
+        category: selectedCategory || '',
+        serviceId: selectedService ? String(selectedService.id) : '',
+        serviceName: selectedService ? String(selectedService.name || '') : ''
+      })
+    };
+
+</script>
+<script src="order-sharing.js?v=20261210-2"></script>
 </body>
 </html>

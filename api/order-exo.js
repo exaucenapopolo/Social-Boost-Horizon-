@@ -244,6 +244,9 @@ export default async function handler(req, res) {
                 isRefunded: false, 
                 date: admin.firestore.FieldValue.serverTimestamp(),
                 contactInfo: contact || 'Aucun contact',
+                contactType: contactType || null,
+                comments: isCustomComments ? (Array.isArray(comments) ? comments.join('\n') : (comments || '')) : '',
+                isResellerOrder,
                 orderedFromStore: orderedFromStore,
                 customerEmail: isGuest ? customerEmail : null 
             });

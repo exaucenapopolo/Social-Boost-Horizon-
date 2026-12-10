@@ -1097,6 +1097,7 @@
         buildPlatforms();
         buildCategories();
         renderFilteredServices();
+        applyIncomingOrderShare();
       } catch (error) {
         console.error('Erreur chargement services:', error);
         document.getElementById('servicesList').innerHTML = `
@@ -1125,6 +1126,50 @@
         setTimeout(() => { window.location.href = 'login.html'; }, 2000);
       }
     });
-  </script>
+  
+    function applyIncomingOrderShare() {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('sbh_share') !== '1') return;
+      const platform = params.get('platform') || '';
+      const category = params.get('category') || '';
+      if (platform && allServices.some(item => item.platform === platform)) selectedPlatform = platform;
+      if (category && allServices.some(item => item.serviceType === category && (!selectedPlatform || item.platform === selectedPlatform))) selectedCategory = category;
+      const search = document.getElementById('searchInput');
+      if (search) search.value = params.get('search') || '';
+      buildPlatforms(); buildCategories(); renderFilteredServices();
+      const serviceId = params.get('serviceId') || '';
+      const serviceName = params.get('serviceName') || '';
+      const service = allServices.find(item => (serviceId && String(item.id) === serviceId) || (serviceName && String(item.name || '').trim().toLowerCase() === serviceName.trim().toLowerCase()));
+      if (service) {
+        selectedPlatform = service.platform || selectedPlatform;
+        selectedCategory = service.serviceType || selectedCategory;
+        buildPlatforms(); buildCategories(); renderFilteredServices();
+        selectedService = service;
+        openOrderForm();
+        const link = params.get('link') || '';
+        const quantity = params.get('quantity') || '';
+        const comments = params.get('comments') || '';
+        if (link) document.getElementById('orderLink').value = link;
+        if (isCustomComments && comments) document.getElementById('customComments').value = comments;
+        else if (quantity) document.getElementById('orderQuantity').value = quantity;
+        document.getElementById('orderLink').dispatchEvent(new Event('input',{bubbles:true}));
+        document.getElementById('orderQuantity').dispatchEvent(new Event('input',{bubbles:true}));
+        document.getElementById('customComments').dispatchEvent(new Event('input',{bubbles:true}));
+      }
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+    window.SBH_ORDER_SHARE_ADAPTER = {
+      page: 'commande-avancee.html',
+      getState: () => ({
+        platform: selectedPlatform || '', category: selectedCategory || '',
+        search: (document.getElementById('searchInput') || {}).value || '',
+        sort: 'price-asc',
+        serviceId: selectedService ? String(selectedService.id) : '',
+        serviceName: selectedService ? String(selectedService.name || '') : ''
+      })
+    };
+
+</script>
+<script src="order-sharing.js?v=20261210-2"></script>
 </body>
 </html>

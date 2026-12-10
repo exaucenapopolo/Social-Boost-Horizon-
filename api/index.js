@@ -166,6 +166,38 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date().toISOString() });
 });
 
+app.get('/api/user/favorites', checkAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const preferenceRef = db.collection('userPreferences').doc(uid);
+    const [preferenceDoc, userDoc] = await Promise.all([preferenceRef.get(), db.collection('users').doc(uid).get()]);
+    const stored = preferenceDoc.exists ? preferenceDoc.data()?.favoriteServices : (userDoc.exists ? userDoc.data()?.favoriteServices : []);
+    const favoriteServices = Array.isArray(stored)
+      ? [...new Set(stored.map(value => String(value || '').trim()).filter(Boolean))].slice(0, 1000)
+      : [];
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.json({ success: true, favoriteServices });
+  } catch (error) {
+    console.error('[Favorites] Lecture impossible:', error?.message || error);
+    return res.status(500).json({ success: false, error: 'Impossible de charger vos favoris.' });
+  }
+});
+
+app.put('/api/user/favorites', checkAuth, async (req, res) => {
+  try {
+    const incoming = req.body?.favoriteServices;
+    if (!Array.isArray(incoming)) return res.status(400).json({ success: false, error: 'La liste des favoris est invalide.' });
+    const favoriteServices = [...new Set(incoming.map(value => String(value || '').trim()).filter(value => value && value.length <= 120))].slice(0, 1000);
+    await db.collection('userPreferences').doc(req.user.uid).set({
+      favoriteServices, updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return res.json({ success: true, favoriteServices });
+  } catch (error) {
+    console.error('[Favorites] Enregistrement impossible:', error?.message || error);
+    return res.status(500).json({ success: false, error: 'Impossible d’enregistrer vos favoris pour le moment.' });
+  }
+});
+
 
 const AVAILABILITY_CATALOG = Object.freeze({
   payment_card: { type: 'payment', label: 'Carte bancaire / PayPal', page: 'paiement-carte.html', message: 'Le paiement par carte bancaire et PayPal est temporairement en maintenance.' },
@@ -472,7 +504,7 @@ app.post('/api/mtp/order', checkAuth, async (req, res) => {
       transaction.set(orderRef, {
         orderId: finalOrderId, userId: uid, provider: 'mtp', providerOrderId: orderResult.order,
         serviceId: parseInt(serviceId), serviceName: service.name, platform, link, quantity: qty,
-        priceXAF: cost, providerCostXAF, estimatedProfitXAF,
+        priceXAF: cost, providerCostXAF, estimatedProfitXAF, comments: comments || '',
         providerMultiplier: MTP_MULTIPLIER, profitCalculationVersion: 1,
         status: 'En attente', createdAt: admin.firestore.FieldValue.serverTimestamp(),
         providerStartCount: 0, providerRemains: qty, refunded: false, refundedAmount: 0,
@@ -498,7 +530,7 @@ app.get('/api/mtp/user-orders', checkAuth, async (req, res) => {
       return {
         id: doc.id, orderId: data.orderId, provider: data.provider || 'mtp', providerOrderId: data.providerOrderId,
         serviceId: data.serviceId, serviceName: data.serviceName || 'Service automatique', platform: data.platform || '',
-        link: data.link || '', quantity: data.quantity || 0, priceXAF: data.priceXAF || 0, status: data.status || 'En attente',
+        link: data.link || '', quantity: data.quantity || 0, comments: data.comments || '', priceXAF: data.priceXAF || 0, status: data.status || 'En attente',
         createdAt: data.createdAt, providerStartCount: data.providerStartCount || 0,
         providerRemains: data.providerRemains !== undefined ? data.providerRemains : (data.quantity || 0),
         refunded: data.refunded || false, refundedAmount: data.refundedAmount || 0, lastChecked: data.lastChecked || null,
@@ -930,7 +962,7 @@ app.post('/api/afriqueboost/order', checkAuth, async (req, res) => {
       transaction.set(orderRef, {
         orderId: finalOrderId, userId: uid, provider: 'afriqueboost', providerOrderId: orderResult.order,
         serviceId: parseInt(serviceId), serviceName: service.name, platform, link, quantity: qty,
-        priceXAF: cost, providerCostXAF, estimatedProfitXAF,
+        priceXAF: cost, providerCostXAF, estimatedProfitXAF, comments: comments || '',
         providerMultiplier: AFB_MULTIPLIER, profitCalculationVersion: 1,
         status: 'En attente', createdAt: admin.firestore.FieldValue.serverTimestamp(),
         providerStartCount: 0, providerRemains: qty, refunded: false, refundedAmount: 0,
