@@ -803,6 +803,7 @@
           <p style="font-size:0.8rem; opacity:0.7;">Visa, Mastercard et PayPal</p>
         </div>
       </div>
+<a id="continueOrderLink" href="#" style="display:none;margin:0 0 10px;padding:11px 14px;border-radius:12px;border:1px solid rgba(212,175,55,.45);color:#f5d778;text-align:center;text-decoration:none;font-weight:800;">Continuer vers ma commande</a>
       <button class="modal-close" id="closeDepositModal">Annuler</button>
     </div>
   </div>
@@ -1022,6 +1023,20 @@
       const depositCard = document.getElementById('depositCard');
       document.getElementById('depositMainBtn').addEventListener('click', () => depositModal.classList.add('active'));
       closeDepositModal.addEventListener('click', () => depositModal.classList.remove('active'));
+      const depositParams = new URLSearchParams(window.location.search);
+      const returnToOrder = depositParams.get('returnTo') || '';
+      const continueOrderLink = document.getElementById('continueOrderLink');
+      if (returnToOrder && continueOrderLink) {
+        try {
+          const safeReturn = new URL(returnToOrder, window.location.origin);
+          const allowedOrderPages = new Set(['commander.html','commande-revendeur.html','commande-avancee.html','commande-automatique.html']);
+          if (safeReturn.origin === window.location.origin && allowedOrderPages.has(safeReturn.pathname.split('/').pop())) {
+            continueOrderLink.href = safeReturn.pathname + safeReturn.search + safeReturn.hash;
+            continueOrderLink.style.display = 'block';
+          }
+        } catch (_) {}
+      }
+      if (depositParams.get('openDeposit') === '1') depositModal.classList.add('active');
       depositCameroon.addEventListener('click', () => { window.location.href = 'fonds.html'; });
       depositInternational.addEventListener('click', () => { window.location.href = 'paid.html'; });
       depositAshtech.addEventListener('click', () => { window.location.href = 'ashtechpay.html'; });
