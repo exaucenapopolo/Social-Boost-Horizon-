@@ -166,6 +166,51 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date().toISOString() });
 });
 
+app.post('/api/wallet/transfer-referral', checkAuth, async (req, res) => {
+  const uid = req.user.uid;
+  const target = String(req.body?.target || '').trim();
+  if (!['main', 'withdrawal'].includes(target)) {
+    return res.status(400).json({ success: false, error: 'Destination de transfert invalide.' });
+  }
+  try {
+    let transferredAmount = 0;
+    let balanceAfter = 0;
+    await db.runTransaction(async transaction => {
+      const userRef = db.collection('users').doc(uid);
+      const userDoc = await transaction.get(userRef);
+      if (!userDoc.exists) throw new Error('Compte utilisateur introuvable.');
+      const data = userDoc.data() || {};
+      const referralBalance = Math.floor(Number(data.referralBalance || 0));
+      if (!Number.isSafeInteger(referralBalance) || referralBalance <= 0) throw new Error('Aucun solde de parrainage à transférer.');
+      transferredAmount = referralBalance;
+      if (target === 'main') {
+        balanceAfter = Math.floor(Number(data.balance || 0)) + referralBalance;
+        transaction.update(userRef, { balance: balanceAfter, referralBalance: 0 });
+      } else {
+        balanceAfter = Math.floor(Number(data.withdrawalBalance || 0)) + referralBalance;
+        transaction.update(userRef, { withdrawalBalance: balanceAfter, referralBalance: 0 });
+      }
+      const transactionRef = db.collection('fapshiTransactions').doc();
+      transaction.set(transactionRef, {
+        userId: uid,
+        date: admin.firestore.FieldValue.serverTimestamp(),
+        type: 'Transfert',
+        label: target === 'main' ? 'Transfert vers solde principal' : 'Transfert vers solde de retrait',
+        amount: transferredAmount,
+        target,
+        status: 'success',
+        source: 'wallet-api',
+      });
+    });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.json({ success: true, transferredAmount, target, balanceAfter });
+  } catch (error) {
+    const message = String(error?.message || 'Transfert impossible.');
+    console.error('[Wallet transfer] Échec:', error);
+    return res.status(400).json({ success: false, error: message });
+  }
+});
+
 app.get('/api/user/favorites', checkAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
