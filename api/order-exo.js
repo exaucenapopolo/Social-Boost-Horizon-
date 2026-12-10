@@ -105,13 +105,31 @@ export default async function handler(req, res) {
         let currentBalance = Number(userData.balance || 0);
 
         const url = 'https://exosupplier.com/api/v2';
+        if (!process.env.EXO_API_KEY) {
+            return res.status(503).json({ success: false, error: 'Le service de commande est momentanément indisponible.' });
+        }
+
         const fetchServicesData = new URLSearchParams();
         fetchServicesData.append('key', process.env.EXO_API_KEY);
         fetchServicesData.append('action', 'services');
 
-        const servicesRes = await fetch(url, { method: 'POST', body: fetchServicesData });
-        const services = await servicesRes.json();
-        const service = services.find(s => s.service == exoServiceId);
+        const servicesRes = await fetch(url, {
+            method: 'POST',
+            body: fetchServicesData,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+        });
+        if (!servicesRes.ok) {
+            return res.status(502).json({ success: false, error: 'Le catalogue EXO est momentanément indisponible.' });
+        }
+
+        const servicesPayload = await servicesRes.json();
+        const services = Array.isArray(servicesPayload)
+            ? servicesPayload
+            : (Array.isArray(servicesPayload?.services) ? servicesPayload.services : []);
+        if (!services.length) {
+            return res.status(502).json({ success: false, error: 'Le catalogue EXO est momentanément indisponible.' });
+        }
+        const service = services.find(s => String(s?.service ?? s?.id) === String(exoServiceId));
 
         if (!service) {
             return res.status(400).json({ success: false, error: 'Service invalide ou expiré.' });
@@ -148,7 +166,7 @@ export default async function handler(req, res) {
         let exactCustomerPrice = cost;
         let profitForReseller = 0;
 
-        if (isGuest && storeId && customerEmail)        if (isGuest && storeId && customerEmail) {
+        if (isGuest && storeId && customerEmail) {
             exactCustomerPrice = Math.round(cost * (1 + storeMargin / 100));
             profitForReseller = exactCustomerPrice - Math.round(cost);
             
