@@ -1336,48 +1336,43 @@
       other: 'fa-star'
     };
 
-    auth.onAuthStateChanged(async (user) => {
-      if (!user) {
-        window.location.href = 'login.html';
-        return;
+        auth.onAuthStateChanged(async (user) => {
+      if (user) {
+        document.getElementById('userId').value = user.uid;
+        try {
+          const userDoc = await db.collection('users').doc(user.uid).get();
+          if (userDoc.exists) {
+            const data = userDoc.data();
+            userBalanceXAF = Number(data.balance || 0);
+            userBalance = userBalanceXAF;
+            const country = data.country || data.pays || 'Cameroun';
+            if (CURRENCY_CONFIG[country]) userCurrency = CURRENCY_CONFIG[country];
+            else if (CURRENCY_CONFIG[String(country).toLowerCase()]) userCurrency = CURRENCY_CONFIG[String(country).toLowerCase()];
+            document.getElementById('userBalance').textContent = formatPrice(userBalanceXAF);
+            if (data.isReseller === true) {
+              resellerDiscount = Number(data.discountRate || 5);
+              resellerLevel = data.resellerLevel || 'Débutant';
+              totalSavings = Number(data.totalSavings || 0);
+              weeklyOrders = Number(data.resellerWeeklyOrders || 0);
+            } else {
+              resellerDiscount = 0;
+              resellerLevel = 'Non revendeur';
+            }
+            document.getElementById('discountRate').textContent = resellerDiscount + '%';
+            document.getElementById('resellerLevel').textContent = resellerLevel;
+            document.getElementById('weeklyOrders').textContent = weeklyOrders;
+            document.getElementById('totalSavings').textContent = formatPrice(totalSavings);
+          }
+        } catch (error) { console.warn('[Commande] Profil utilisateur indisponible:', error); }
+      } else {
+        userBalance = 0;
+        userBalanceXAF = 0;
+        document.getElementById('userBalance').textContent = 'Connectez-vous pour commander';
       }
-      document.getElementById('userId').value = user.uid;
-
-      const userDoc = await db.collection('users').doc(user.uid).get();
-      if (userDoc.exists) {
-        const data = userDoc.data();
-        userBalanceXAF = data.balance || 0;
-        userBalance = userBalanceXAF;
-
-        const country = data.country || data.pays || 'Cameroun';
-        if (CURRENCY_CONFIG[country]) {
-          userCurrency = CURRENCY_CONFIG[country];
-        } else if (CURRENCY_CONFIG[country.toLowerCase()]) {
-          userCurrency = CURRENCY_CONFIG[country.toLowerCase()];
-        }
-
-        document.getElementById('userBalance').textContent = formatPrice(userBalanceXAF);
-
-        if (data.isReseller) {
-          resellerDiscount = data.discountRate || 5;
-          resellerLevel = data.resellerLevel || 'Débutant';
-          totalSavings = data.totalSavings || 0;
-          weeklyOrders = data.resellerWeeklyOrders || 0;
-        } else {
-          resellerDiscount = 0;
-          resellerLevel = 'Non revendeur';
-        }
-
-        document.getElementById('discountRate').textContent = resellerDiscount + '%';
-        document.getElementById('resellerLevel').textContent = resellerLevel;
-        document.getElementById('weeklyOrders').textContent = weeklyOrders;
-        document.getElementById('totalSavings').textContent = formatPrice(totalSavings);
-      }
-
       loadServices();
     });
 
-    function formatPrice(amountXAF) {
+        function formatPrice(amountXAF) {
       const localAmount = convertFromXAF(amountXAF);
       if (userCurrency.rate === 1) {
         return new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(Math.round(
@@ -1774,6 +1769,7 @@
         }
 
       } catch (error) {
+        if (/solde insuffisant/i.test(String(error.message || ''))) { window.SBHOrderAccess?.openDeposit(); return; }
         showNotification(error.message || 'Erreur lors de la commande', 'error');
       } finally {
         btn.disabled = false;
@@ -1867,5 +1863,6 @@
 
 </script>
 <script src="order-sharing.js?v=20261210-2"></script>
+<script src="order-access.js?v=20261210-1" defer></script>
 </body>
 </html>
