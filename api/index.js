@@ -8218,6 +8218,40 @@ function financeDepositStatus(status){
  if(['pending','processing','initiated','waiting','otp_required','in_progress'].includes(value))return 'PENDING';
  return String(status||'UNKNOWN').toUpperCase();
 }
+// Normalise les anciens soldes FCFA sans convertir silencieusement une valeur illisible en zéro.
+function readStoredXafBalance(raw){
+ if(raw===null||raw===undefined||raw==='')return {valid:true,value:0};
+ let value=raw;
+ if(typeof value==='string'){
+  let input=value.trim().replace(/FCFA|XAF/gi,'').replace(/[\s\u00a0\u202f'’]/g,'');
+  if(!input)return {valid:true,value:0};
+  const sign=input.startsWith('-')?'-':'';
+  if(sign)input=input.slice(1);
+  if(/^\d+$/.test(input)){
+   value=Number(sign+input);
+  }else if(/^\d{1,3}(?:[.,]\d{3})+$/.test(input)){
+   value=Number(sign+input.replace(/[.,]/g,''));
+  }else{
+   const lastDot=input.lastIndexOf('.');
+   const lastComma=input.lastIndexOf(',');
+   const lastSep=Math.max(lastDot,lastComma);
+   if(lastSep<0)return {valid:false,error:'format texte non reconnu'};
+   const fraction=input.slice(lastSep+1);
+   const whole=input.slice(0,lastSep);
+   if(!/^\d{1,2}$/.test(fraction)||!whole)return {valid:false,error:'format monétaire non reconnu'};
+   const grouped=whole.replace(/[.,]/g,'');
+   if(!/^\d+$/.test(grouped))return {valid:false,error:'format monétaire non reconnu'};
+   value=Number(sign+grouped+'.'+fraction);
+  }
+ }else if(value&&typeof value.toNumber==='function'){
+  try{value=value.toNumber();}catch(_){return {valid:false,error:'valeur numérique illisible'};}
+ }
+ if(typeof value!=='number'||!Number.isFinite(value))return {valid:false,error:'valeur non numérique'};
+ const rounded=Math.round(value);
+ if(Math.abs(value-rounded)>0.000001)return {valid:false,error:'solde fractionnaire; les montants FCFA doivent être entiers'};
+ if(!Number.isSafeInteger(rounded))return {valid:false,error:'montant hors plage'};
+ return {valid:true,value:rounded};
+}
 adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
  const userId=String(req.params.userId||'').trim();
  const operation=String(req.body?.operation||'').trim();
@@ -8241,22 +8275,28 @@ adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
    }
    const userDoc=await transaction.get(userRef);
    if(!userDoc.exists){const e=new Error('Utilisateur introuvable.');e.statusCode=404;throw e;}
-   const balanceBefore=Number(userDoc.data()?.balance||0);
-   if(!Number.isSafeInteger(balanceBefore)||balanceBefore<0){const e=new Error('Solde enregistré invalide.');e.statusCode=409;throw e;}
-   const newBalance=operation==='add'?balanceBefore+amount:operation==='subtract'?balanceBefore-amount:amount;
+   const storedBalance=readStoredXafBalance(userDoc.data()?.balance);
+   if(!storedBalance.valid&&operation!=='set'){
+    const e=new Error('Le solde actuel de ce compte est mal formaté ('+storedBalance.error+'). Utilisez « Définir le solde » pour le remplacer explicitement, ou corrigez sa valeur dans le dossier client.');
+    e.statusCode=409;throw e;
+   }
+   const balanceBefore=storedBalance.valid?storedBalance.value:null;
+   const newBalance=operation==='add'?(balanceBefore??0)+amount:operation==='subtract'?(balanceBefore??0)-amount:amount;
    if(!Number.isSafeInteger(newBalance)||newBalance<0){const e=new Error('Cette opération ferait passer le solde sous zéro ou dépasserait la limite.');e.statusCode=400;throw e;}
-   const delta=newBalance-balanceBefore;
-   if(!delta){const e=new Error('Le nouveau solde est identique au solde actuel.');e.statusCode=400;throw e;}
+   const delta=balanceBefore===null?null:newBalance-balanceBefore;
+   if(delta===0){const e=new Error('Le nouveau solde est identique au solde actuel.');e.statusCode=400;throw e;}
    transaction.update(userRef,{balance:newBalance,updatedAt:admin.firestore.FieldValue.serverTimestamp()});
    transaction.set(logRef,{
     type:'admin_balance_adjustment',category:'ajustement_admin',
-    action:delta>0?'Solde augmenté par l’administration':'Solde diminué par l’administration',
-    userId,amountXAF:Math.abs(delta),signedAmountXAF:delta,operation,reason,
-    balanceBefore,balanceAfter:newBalance,provider:'Administration',transactionId:requestId,
+    action:delta===null?'Solde réinitialisé par l’administration':delta>0?'Solde augmenté par l’administration':'Solde diminué par l’administration',
+    userId,amountXAF:delta===null?amount:Math.abs(delta),signedAmountXAF:delta===null?amount:delta,operation,reason,
+    balanceBefore,balanceAfter:newBalance,previousBalanceInvalid:balanceBefore===null,
+    previousBalanceFormatError:balanceBefore===null?storedBalance.error:null,
+    provider:'Administration',transactionId:requestId,
     actorUid:req.user.uid,actorEmail:String(req.user.email||'').trim().toLowerCase(),
     status:'CONFIRMED',source:'admin-console',createdAt:admin.firestore.FieldValue.serverTimestamp()
    });
-   return {alreadyApplied:false,balanceBefore,newBalance,delta,reason};
+   return {alreadyApplied:false,balanceBefore,newBalance,delta,reason,previousBalanceInvalid:balanceBefore===null};
   });
   res.set('Cache-Control','no-store, private');
   return res.json({success:true,...result});
@@ -8272,6 +8312,7 @@ adminRouter.get('/finance/users/:userId/audit',async(req,res)=>{
   const userDoc=await db.collection('users').doc(userId).get();
   if(!userDoc.exists)return res.status(404).json({success:false,error:'Utilisateur introuvable.'});
   const userData=userDoc.data()||{};
+  const storedBalance=readStoredXafBalance(userData.balance);
   const sources=[
    {name:'paymentTransactions',provider:'NelsiusPay'},{name:'ashtechpayTransactions',provider:'AshTech Pay'},
    {name:'fapshiTransactions',provider:'Fapshi'},{name:'transactions',provider:'Swychr'},
@@ -8337,7 +8378,7 @@ adminRouter.get('/finance/users/:userId/audit',async(req,res)=>{
   const uniqueDeposits=[];const seen=new Set();
   deposits.forEach(d=>{const key=d.source+'|'+d.id;if(seen.has(key))return;seen.add(key);uniqueDeposits.push(d);});
   const lastDeposit=operations.find(e=>e.type==='deposit_credit'&&String(e.status||'').toUpperCase()==='CONFIRMED'&&e.balanceAfter!==null)||null;
-  const reconciliation={hasBaseline:Boolean(lastDeposit),actualBalance:Number(userData.balance||0)};
+  const reconciliation={hasBaseline:Boolean(lastDeposit),actualBalance:storedBalance.valid?storedBalance.value:null};
   if(lastDeposit){
    reconciliation.lastDepositAt=lastDeposit.createdAt;
    reconciliation.balanceBeforeDeposit=lastDeposit.balanceBefore;
@@ -8353,12 +8394,12 @@ adminRouter.get('/finance/users/:userId/audit',async(req,res)=>{
      reconciliation.traceableAdminDelta+=delta;expected+=delta;
     }else if(e.type==='deposit_credit')expected+=e.amountXAF;
    });
-   reconciliation.expectedBalanceByLogs=expected;reconciliation.difference=reconciliation.actualBalance-expected;
+   reconciliation.expectedBalanceByLogs=expected;reconciliation.difference=reconciliation.actualBalance===null?null:reconciliation.actualBalance-expected;
   }
   reconciliation.limitedToLatest100Events=operationSnapshot.size>=100;
   reconciliation.operationsOrdered=logResult.ordered;
   res.set('Cache-Control','no-store, private');
-  return res.json({success:true,user:{id:userDoc.id,name:userData.displayName||userData.username||userData.name||'Utilisateur',email:userData.email||null,balance:Number(userData.balance||0)},
+  return res.json({success:true,user:{id:userDoc.id,name:userData.displayName||userData.username||userData.name||'Utilisateur',email:userData.email||null,balance:storedBalance.valid?storedBalance.value:null,balanceIssue:storedBalance.valid?null:storedBalance.error},
    deposits:uniqueDeposits.slice(0,30),operations:operations.slice(0,40),reconciliation,operationLogCount:operationSnapshot.size,
    unavailableDepositSources:sourceResults.filter(x=>!x.snapshot).map(x=>x.source)});
  }catch(error){
