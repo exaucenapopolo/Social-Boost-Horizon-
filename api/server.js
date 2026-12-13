@@ -324,6 +324,7 @@ module.exports = function createPublicRouter(deps) {
 
       let finalOrderId;
       let newBalance;
+      const orderAuditRef = db.collection('adminOperationLogs').doc();
       await db.runTransaction(async (transaction) => {
         const counterRef = db.collection('counters').doc('autoOrders');
         const freshUserRef = db.collection('users').doc(req.apiUser.uid);
@@ -361,6 +362,13 @@ module.exports = function createPublicRouter(deps) {
           providerRemains: qty,
           refunded: false,
           source: 'public_api',
+        });
+        transaction.set(orderAuditRef, {
+          type: 'order_debit', category: 'commande', action: 'Commande passée via clé API',
+          userId: req.apiUser.uid, amountXAF: cost, provider: provider,
+          transactionId: finalOrderId, serviceName: service.name, status: 'CONFIRMED',
+          balanceBefore: freshBalance, balanceAfter: newBalance, source: 'public-api',
+          createdAt: admin.firestore.FieldValue.serverTimestamp()
         });
       });
 

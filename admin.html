@@ -988,12 +988,12 @@ tr { transition: all 0.15s; }
           <input type="number" class="form-input" id="balanceAmount" min="0" placeholder="Ex: 5000">
         </div>
         <div class="form-group">
-          <label class="form-label">Raison (facultatif)</label>
-          <input type="text" class="form-input" id="balanceReason" placeholder="Ex: Correction manuelle, bonus...">
+          <label class="form-label">Motif obligatoire — visible par le client</label>
+          <input type="text" class="form-input" id="balanceReason" maxlength="500" required placeholder="Expliquez pourquoi le solde est modifié...">
         </div>
       </div>
       <div style="display:flex;gap:10px">
-        <button class="btn btn-gold" style="flex:1" onclick="applyBalanceChange()"><i class="fas fa-check"></i> Confirmer</button>
+        <button class="btn btn-gold" style="flex:1" id="applyBalanceBtn" onclick="applyBalanceChange()"><i class="fas fa-check"></i> Confirmer</button>
         <button class="btn btn-ghost" onclick="closeModal('balanceModal')">Annuler</button>
       </div>
     </div>
@@ -1089,9 +1089,23 @@ const auth = firebase.auth();
 const ADMIN_EMAILS = ['mcexauofficiel@gmail.com', 'exaucenapopolo2@gmail.com'];
 const API = window.location.hostname.includes('replit') ? '' : 'https://social-boost-exaucenapopolo2.replit.app';
 
+async function financeApi(path,method='GET',body=null){
+  if(!currentUser)throw new Error('Session administrateur expirée. Reconnectez-vous.');
+  const token=await currentUser.getIdToken();
+  const response=await fetch('/api/admin-finance'+path,{
+    method,
+    headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json','Cache-Control':'no-store'},
+    ...(body===null?{}:{body:JSON.stringify(body)})
+  });
+  const payload=await response.json().catch(()=>({}));
+  if(!response.ok||payload.success!==true)throw new Error(payload.error||'Service financier indisponible.');
+  return payload;
+}
+
 let currentUser = null;
 let idToken = null;
 let currentBalanceUserId = null;
+let currentBalanceRequestId = null;
 let currentOrderStatusData = null;
 
 // PARTICLES
@@ -1537,14 +1551,92 @@ async function loadUsers() {
   }
 }
 
+function escapeHtmlAdmin(value){
+  return String(value==null?'':value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function renderFinanceAudit(audit){
+  if(!audit||!audit.success){
+    return '<section style="margin:18px 0;padding:15px;border:1px solid rgba(239,68,68,.2);border-radius:12px">'
+      +'<strong>Suivi financier indisponible</strong><div style="font-size:.8rem;margin-top:5px">'+escapeHtmlAdmin(audit?.error||'Impossible de charger les données.')+'</div></section>';
+  }
+  const deposits=Array.isArray(audit.deposits)?audit.deposits:[];
+  const operations=Array.isArray(audit.operations)?audit.operations:[];
+  const r=audit.reconciliation||{};
+  const last=deposits[0]||null;
+  const date=value=>value?new Date(value).toLocaleString('fr-FR'):'—';
+  const state=(status,credited)=>{
+    const s=String(status||'UNKNOWN').toUpperCase();
+    if(credited||s==='CONFIRMED')return '<span class="badge badge-green">Créditée</span>';
+    if(s==='FAILED')return '<span class="badge badge-red">Échouée / annulée</span>';
+    if(s==='PENDING')return '<span class="badge badge-gold">En attente</span>';
+    return '<span class="badge badge-gray">'+escapeHtmlAdmin(s)+'</span>';
+  };
+  const depositRows=deposits.slice(0,12).map(d=>{
+    const amount=d.creditedAmountXAF==null?d.requestedAmount:d.creditedAmountXAF;
+    return '<tr><td>'+escapeHtmlAdmin(d.provider||d.source)+'</td><td>'+escapeHtmlAdmin(d.reference||d.id)+'</td>'
+      +'<td>'+fmtNum(amount||0)+' FCFA</td><td>'+state(d.status,d.isCredited)+'</td>'
+      +'<td>'+escapeHtmlAdmin(date(d.createdAt))+'</td><td>'+escapeHtmlAdmin(date(d.creditedAt))+'</td>'
+      +'<td>'+escapeHtmlAdmin(date(d.lastCheckedAt))+'</td></tr>';
+  }).join('');
+  const operationRows=operations.slice(0,10).map(o=>{
+    const amount=o.signedAmountXAF==null?Number(o.amountXAF||0):Number(o.signedAmountXAF);
+    return '<tr><td>'+escapeHtmlAdmin(o.action||o.type)+'</td><td>'+(amount>0?'+':amount<0?'-':'')+fmtNum(Math.abs(amount))+' FCFA</td>'
+      +'<td>'+escapeHtmlAdmin(o.reason||o.serviceName||o.provider||'—')+'</td><td>'+escapeHtmlAdmin(date(o.createdAt))+'</td></tr>';
+  }).join('');
+  let reconciliation='';
+  if(r.hasBaseline){
+    const delta=Number(r.difference||0);
+    reconciliation='<div class="info-grid" style="margin-top:10px">'
+      +'<div class="info-item"><div class="label">Solde juste après le dépôt</div><div class="value">'+fmtNum(r.balanceAfterDeposit||0)+' FCFA</div></div>'
+      +'<div class="info-item"><div class="label">Commandes débitées depuis</div><div class="value">'+fmtNum(r.traceableSpend||0)+' FCFA ('+fmtNum(r.traceableOrderCount||0)+')</div></div>'
+      +'<div class="info-item"><div class="label">Remboursements tracés</div><div class="value">'+fmtNum(r.traceableRefunds||0)+' FCFA</div></div>'
+      +'<div class="info-item"><div class="label">Ajustements admin nets</div><div class="value">'+fmtNum(r.traceableAdminDelta||0)+' FCFA</div></div>'
+      +'<div class="info-item"><div class="label">Solde théorique</div><div class="value">'+fmtNum(r.expectedBalanceByLogs||0)+' FCFA</div></div>'
+      +'<div class="info-item"><div class="label">Écart avec le solde actuel</div><div class="value" style="color:'+(Math.abs(delta)<1?'var(--green)':'var(--red)')+'">'+(delta>0?'+':'')+fmtNum(delta)+' FCFA</div></div></div>'
+      +'<div style="font-size:.74rem;color:var(--text3);margin-top:7px">Base du calcul : '+escapeHtmlAdmin(date(r.lastDepositAt))+'.</div>';
+  }else{
+    reconciliation='<div style="font-size:.82rem;color:var(--text2);padding:12px;background:rgba(255,255,255,.03);border-radius:10px">Aucun dépôt crédité avec solde avant/après exploitable n’a été retrouvé dans le journal. L’historique ancien ne permet pas de reconstituer un solde théorique fiable.</div>';
+  }
+  if(r.limitedToLatest100Events||!r.operationsOrdered)reconciliation+='<div style="font-size:.74rem;color:var(--warning);margin-top:7px">Journal limité ou tri incomplet : rapprochement indicatif, non exhaustif.</div>';
+  if((audit.unavailableDepositSources||[]).length)reconciliation+='<div style="font-size:.74rem;color:var(--warning);margin-top:5px">Sources temporairement illisibles : '+escapeHtmlAdmin(audit.unavailableDepositSources.join(', '))+'</div>';
+  if(deposits.some(d=>d.queryOrdered===false))reconciliation+='<div style="font-size:.74rem;color:var(--warning);margin-top:5px">Au moins une source de recharge n’a pas pu être triée par date.</div>';
+  return '<section style="margin:18px 0 22px;padding:16px;border:1px solid rgba(244,185,66,.22);border-radius:14px;background:rgba(244,185,66,.035)">'
+    +'<div style="font-weight:800;color:var(--gold);margin-bottom:12px"><i class="fas fa-scale-balanced"></i> Suivi du solde & des recharges</div>'
+    +'<div class="info-grid">'
+    +'<div class="info-item"><div class="label">Solde actuel (Firestore)</div><div class="value" style="color:var(--gold)">'+fmtNum(audit.user?.balance||0)+' FCFA</div></div>'
+    +'<div class="info-item"><div class="label">Dernière recharge repérée</div><div class="value">'+(last?fmtNum(last.creditedAmountXAF==null?last.requestedAmount:last.creditedAmountXAF)+' FCFA':'Aucune')+'</div><div style="font-size:.72rem;color:var(--text3)">'+escapeHtmlAdmin(last?.provider||'')+'</div></div>'
+    +'<div class="info-item"><div class="label">Statut de la dernière recharge</div><div class="value">'+(last?state(last.status,last.isCredited):'—')+'</div></div>'
+    +'<div class="info-item"><div class="label">Solde avant crédit</div><div class="value">'+(last&&last.balanceBefore!=null?fmtNum(last.balanceBefore)+' FCFA':'Non enregistré')+'</div></div>'
+    +'<div class="info-item"><div class="label">Solde après crédit</div><div class="value">'+(last&&last.balanceAfter!=null?fmtNum(last.balanceAfter)+' FCFA':'Non enregistré')+'</div></div>'
+    +'<div class="info-item"><div class="label">Date du crédit appliqué</div><div class="value">'+escapeHtmlAdmin(last?.creditedAt?date(last.creditedAt):'Pas de crédit confirmé')+'</div></div>'
+    +'</div>'
+    +'<div style="font-weight:700;color:var(--text2);font-size:.78rem;text-transform:uppercase;margin:18px 0 8px">Rapprochement depuis le dernier dépôt crédité</div>'+reconciliation
+    +'<div style="font-weight:700;color:var(--text2);font-size:.78rem;text-transform:uppercase;margin:18px 0 8px">Dernières tentatives de recharge</div>'
+    +(deposits.length?'<div class="table-wrap" style="max-height:260px;overflow:auto"><table style="min-width:720px"><thead><tr><th>Fournisseur</th><th>Référence</th><th>Montant crédité</th><th>Statut</th><th>Demande</th><th>Crédit</th><th>Dernière vérification</th></tr></thead><tbody>'+depositRows+'</tbody></table></div>':'<div style="color:var(--text3);font-size:.82rem">Aucune recharge retrouvée.</div>')
+    +'<div style="font-weight:700;color:var(--text2);font-size:.78rem;text-transform:uppercase;margin:18px 0 8px">Derniers mouvements comptabilisés</div>'
+    +(operations.length?'<div class="table-wrap" style="max-height:220px;overflow:auto"><table style="min-width:540px"><thead><tr><th>Opération</th><th>Montant net</th><th>Détail / motif</th><th>Date</th></tr></thead><tbody>'+operationRows+'</tbody></table></div>':'<div style="color:var(--text3);font-size:.82rem">Aucun mouvement journalisé.</div>')
+    +'<div style="font-size:.72rem;color:var(--text3);margin-top:10px">Lecture ciblée : profil, 100 derniers mouvements et jusqu’à 8 dépôts par fournisseur. Les opérations non journalisées dans le passé ne peuvent pas être reconstituées.</div>'
+    +'</section>';
+}
+
+function newBalanceRequestId(){
+  if(window.crypto&&typeof window.crypto.randomUUID==='function')return window.crypto.randomUUID();
+  return 'admin-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+}
+
 // DÉTAIL UTILISATEUR
 async function openUserDetail(userId) {
   document.getElementById('userModalContent').innerHTML = '<div class="spinner" style="margin:30px auto"></div>';
   document.getElementById('userModal').classList.add('open');
 
   try {
-    const data = await api('/api/admin/user/' + userId);
+    const [data, financeData] = await Promise.all([
+      api('/api/admin/user/' + userId),
+      financeApi('/users/' + encodeURIComponent(userId) + '/audit').catch(error => ({ success: false, error: error.message }))
+    ]);
     const u = data.user;
+    if (financeData.success && financeData.user) u.balance = financeData.user.balance;
     const nameIn = initials(u.name, u.email);
     const joinDate = u.createdAt ? new Date(u.createdAt).toLocaleDateString('fr-FR') : '—';
 
@@ -1573,6 +1665,8 @@ async function openUserDetail(userId) {
         <button class="btn btn-gold btn-sm" onclick="closeModal('userModal');openBalanceModal('${u.id}','${(u.name||u.email).replace(/'/g,"\\'")}',${u.balance})"><i class="fas fa-coins"></i> Modifier le solde</button>
         <button class="btn btn-ghost btn-sm" onclick="toggleReseller('${u.id}', ${u.isReseller})"><i class="fas fa-crown"></i> ${u.isReseller ? 'Retirer revendeur' : 'Passer revendeur'}</button>
       </div>
+
+      ${renderFinanceAudit(financeData)}
 
       ${data.orders.length > 0 ? `
       <div style="font-weight:700;color:var(--text2);font-size:0.82rem;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:10px">Dernières commandes</div>
@@ -1606,27 +1700,50 @@ async function toggleReseller(userId, isReseller) {
 // ─── SOLDE ───
 function openBalanceModal(userId, name, balance) {
   currentBalanceUserId = userId;
+  currentBalanceRequestId = newBalanceRequestId();
   document.getElementById('currentBalanceDisplay').textContent = fmtNum(balance) + ' FCFA actuel — ' + name;
   document.getElementById('balanceAmount').value = '';
   document.getElementById('balanceReason').value = '';
+  document.getElementById('balanceOperation').value = 'add';
   document.getElementById('balanceModal').classList.add('open');
 }
 
 async function applyBalanceChange() {
-  const amount = parseFloat(document.getElementById('balanceAmount').value);
+  const amount = Number(document.getElementById('balanceAmount').value);
   const operation = document.getElementById('balanceOperation').value;
-  const reason = document.getElementById('balanceReason').value;
-
-  if (isNaN(amount) || amount < 0) { showToast('Montant invalide', 'error'); return; }
+  const reason = document.getElementById('balanceReason').value.trim();
+  const button = document.getElementById('applyBalanceBtn');
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > 100000000 || (operation !== 'set' && amount === 0)) {
+    showToast('Montant invalide : saisissez un montant entier en FCFA.', 'error');
+    return;
+  }
+  if (reason.length < 3) {
+    showToast('Le motif est obligatoire et doit contenir au moins 3 caractères.', 'error');
+    document.getElementById('balanceReason').focus();
+    return;
+  }
+  if (!currentBalanceUserId || !currentBalanceRequestId) {
+    showToast('Sélectionnez d’abord un utilisateur.', 'error');
+    return;
+  }
+  button.disabled = true;
+  button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Enregistrement...';
   try {
-    const data = await api('/api/admin/user/' + currentBalanceUserId + '/balance', 'POST', { amount, operation, reason });
-    showToast(`✅ Nouveau solde : ${fmtNum(data.newBalance)} FCFA`);
+    const userId = currentBalanceUserId;
+    const result = await financeApi('/users/' + encodeURIComponent(userId) + '/balance', 'POST', {
+      amount, operation, reason, requestId: currentBalanceRequestId
+    });
+    showToast((result.alreadyApplied ? 'Opération déjà enregistrée. ' : 'Solde mis à jour. ') + 'Nouveau solde : ' + fmtNum(result.newBalance) + ' FCFA');
     closeModal('balanceModal');
-    if (usersLoaded) loadUsers();
-    if (currentSection === 'dashboard') loadDashboard();
-  } catch (err) { showToast(err.message, 'error'); }
+    currentBalanceRequestId = null;
+    openUserDetail(userId);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    button.disabled = false;
+    button.innerHTML = '<i class="fas fa-check"></i> Confirmer';
+  }
 }
-
 // ─── COMMANDES ───
 let ordersLoaded = false;
 let ordersOffset = 0;

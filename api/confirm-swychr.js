@@ -1,4 +1,5 @@
 const { db, admin } = require('./_firebase');
+const crypto = require('crypto');
 
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -115,9 +116,10 @@ module.exports = async function handler(req, res) {
       if (interpretedStatus === 'success') {
         const amountToAdd = Number(txData.amountXAF) || 0;
 
-        // A. Mise à jour ou création de l'utilisateur global (UTILISATION DE SET AVEC MERGE)
+        // A. Mise à jour du portefeuille global.
+        let newBalance = null;
         if (userRef) {
-          const newBalance = currentBalance + amountToAdd;
+          newBalance = currentBalance + amountToAdd;
           transaction.set(userRef, { balance: newBalance }, { merge: true });
         }
 
@@ -131,8 +133,19 @@ module.exports = async function handler(req, res) {
         transaction.update(txRef, {
           status: 'completed',
           verifiedBy: 'api_direct_check_success',
-          paidAt: new Date().toISOString()
+          paidAt: new Date().toISOString(),
+          ...(userRef ? { creditedAt: admin.firestore.FieldValue.serverTimestamp(), balanceBeforeCredit: currentBalance, balanceAfterCredit: newBalance } : {})
         });
+        if (userRef) {
+          const logId = 'deposit_swychr_' + crypto.createHash('sha256').update(String(transactionId)).digest('hex');
+          transaction.set(db.collection('adminOperationLogs').doc(logId), {
+            type: 'deposit_credit', category: 'recharge', action: 'Recharge Swychr créditée',
+            userId: txData.userId, amountXAF: amountToAdd, provider: 'Swychr',
+            transactionId: String(transactionId), status: 'CONFIRMED',
+            balanceBefore: currentBalance, balanceAfter: newBalance, source: 'swychr-status-check',
+            createdAt: admin.firestore.FieldValue.serverTimestamp()
+          }, { merge: true });
+        }
         
         console.log(`💰 SUCCÈS : Solde mis à jour avec succès !`);
         return { finalStatus: 'success', message: 'Solde mis à jour avec succès' };

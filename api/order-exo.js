@@ -208,8 +208,9 @@ export default async function handler(req, res) {
             });
         }
 
-        let finalFormattedOrderId; 
+        let finalFormattedOrderId;
         let newBalance;
+        const orderAuditRef = db.collection('adminOperationLogs').doc();
 
         // --- MISE À JOUR SÉCURISÉE DE LA BASE DE DONNÉES ---
         await db.runTransaction(async (transaction) => {
@@ -283,6 +284,13 @@ export default async function handler(req, res) {
                 isResellerOrder,
                 orderedFromStore: orderedFromStore,
                 customerEmail: isGuest ? customerEmail : null 
+            });
+            transaction.set(orderAuditRef, {
+                type: 'order_debit', category: 'commande', action: 'Commande passée',
+                userId: uid, amountXAF: cost, provider: 'EXO',
+                transactionId: finalFormattedOrderId, serviceName: service.name, status: 'CONFIRMED',
+                balanceBefore: balanceInTransaction, balanceAfter: newBalance,
+                source: 'order-exo-api', createdAt: admin.firestore.FieldValue.serverTimestamp()
             });
         });
 

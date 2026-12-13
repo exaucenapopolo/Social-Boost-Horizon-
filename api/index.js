@@ -184,8 +184,15 @@ app.post('/api/wallet/transfer-referral', checkAuth, async (req, res) => {
       if (!Number.isSafeInteger(referralBalance) || referralBalance <= 0) throw new Error('Aucun solde de parrainage à transférer.');
       transferredAmount = referralBalance;
       if (target === 'main') {
-        balanceAfter = Math.floor(Number(data.balance || 0)) + referralBalance;
+        const balanceBefore = Math.floor(Number(data.balance || 0));
+        balanceAfter = balanceBefore + referralBalance;
         transaction.update(userRef, { balance: balanceAfter, referralBalance: 0 });
+        addAdminOperationLog(transaction, {
+          type: 'referral_transfer', category: 'parrainage',
+          action: 'Transfert du solde de parrainage vers le solde principal',
+          userId: uid, amountXAF: referralBalance, signedAmountXAF: referralBalance,
+          balanceBefore, balanceAfter, status: 'CONFIRMED', source: 'wallet-api'
+        });
       } else {
         balanceAfter = Math.floor(Number(data.withdrawalBalance || 0)) + referralBalance;
         transaction.update(userRef, { withdrawalBalance: balanceAfter, referralBalance: 0 });
@@ -2199,51 +2206,59 @@ app.post('/api/create-fapshi-checkout', checkAuth, async (req, res) => {
 });
 
 app.post('/api/fapshi-webhook', async (req, res) => {
-  const { status, amount, transId } = req.body;
-  const incomingStatus = String(status || '').toUpperCase();
-  if (incomingStatus !== 'SUCCESSFUL') {
-    const failedStatuses = new Set(['FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED']);
-    if (transId && failedStatuses.has(incomingStatus)) {
-      try {
-        const failedRef = db.collection('fapshiTransactions').doc(String(transId));
-        const failedDoc = await failedRef.get();
-        if (failedDoc.exists && String(failedDoc.data()?.status || '').toUpperCase() !== 'CONFIRMED') {
-          const tx = failedDoc.data() || {};
-          await failedRef.update({ status: 'FAILED', failureReason: incomingStatus, lastChecked: admin.firestore.FieldValue.serverTimestamp() });
-          await upsertDepositOperationLog({ provider: 'Fapshi', transactionId: transId, userId: tx.userId, amountXAF: Number(tx.amount || amount || 0), status: 'FAILED', action: 'Recharge échouée', source: 'fapshi-webhook' });
-        }
-      } catch (auditError) {
-        console.warn('[Fapshi] Impossible de journaliser le statut:', auditError.message);
-      }
-    }
-    return res.status(200).json({ message: 'Statut non confirmé reçu.' });
-  }
-
-  const amountNum = Number(amount);
-  const transRef = db.collection('fapshiTransactions').doc(transId);
-
-  try {
-    const transDoc = await transRef.get();
-    if (!transDoc.exists || transDoc.data().status === 'CONFIRMED') return res.status(200).json({ message: 'OK' });
-
-    const transData = transDoc.data();
-    await transRef.update({ status: 'CONFIRMED', amountConfirmed: amountNum, dateConfirmed: admin.firestore.FieldValue.serverTimestamp() });
-
-    const userRef = db.collection('users').doc(transData.userId);
-    let balanceBefore = 0, balanceAfter = amountNum;
-    await db.runTransaction(async (t) => {
-      const userDoc = await t.get(userRef);
-      balanceBefore = userDoc.exists ? Number(userDoc.data().balance || 0) : 0;
-      balanceAfter = balanceBefore + amountNum;
-      if (!userDoc.exists) t.set(userRef, { balance: balanceAfter });
-      else t.update(userRef, { balance: balanceAfter });
+ const { status, amount, transId } = req.body || {};
+ const incomingStatus=String(status||'').toUpperCase();
+ if(!transId)return res.status(200).json({message:'Webhook reçu.'});
+ const transRef=db.collection('fapshiTransactions').doc(String(transId));
+ const failedStatuses=new Set(['FAILED','EXPIRED','CANCELLED','CANCELED','REVERSED']);
+ try{
+  if(incomingStatus!=='SUCCESSFUL'){
+   if(failedStatuses.has(incomingStatus)){
+    let failedData=null;
+    await db.runTransaction(async transaction=>{
+     const txDoc=await transaction.get(transRef);
+     if(!txDoc.exists)return;
+     const tx=txDoc.data()||{};
+     if(String(tx.status||'').toUpperCase()==='CONFIRMED'||tx.creditedAt)return;
+     transaction.update(transRef,{status:'FAILED',failureReason:incomingStatus,lastChecked:admin.firestore.FieldValue.serverTimestamp()});
+     failedData=tx;
     });
-    await recordDailyDepositCredit(transData.userId, amountNum, 'Fapshi', transId, balanceBefore, balanceAfter);
-    await bumpDailyCounter('deposits');
-    return res.status(200).json({ message: 'Webhook traité.' });
-  } catch (err) {
-    return res.status(500).json({ error: 'Erreur webhook.' });
+    if(failedData)await upsertDepositOperationLog({provider:'Fapshi',transactionId:transId,userId:failedData.userId,
+     amountXAF:Number(failedData.amount||amount||0),status:'FAILED',action:'Recharge échouée',source:'fapshi-webhook'});
+   }
+   return res.status(200).json({message:'Statut non confirmé reçu.'});
   }
+  let creditedAudit=null;
+  await db.runTransaction(async transaction=>{
+   const txDoc=await transaction.get(transRef);
+   if(!txDoc.exists)return;
+   const data=txDoc.data()||{};
+   if(String(data.status||'').toUpperCase()==='CONFIRMED'||data.creditedAt)return;
+   const amountToCredit=Number(data.amount||amount||0);
+   if(!Number.isSafeInteger(amountToCredit)||amountToCredit<=0||!data.userId)throw new Error('Montant ou utilisateur Fapshi invalide.');
+   const userRef=db.collection('users').doc(String(data.userId));
+   const userDoc=await transaction.get(userRef);
+   const balanceBefore=userDoc.exists?Number(userDoc.data().balance||0):0;
+   const balanceAfter=balanceBefore+amountToCredit;
+   if(!Number.isSafeInteger(balanceAfter)||balanceAfter<0)throw new Error('Solde utilisateur invalide.');
+   if(userDoc.exists)transaction.update(userRef,{balance:balanceAfter});
+   else transaction.set(userRef,{balance:balanceAfter},{merge:true});
+   transaction.update(transRef,{
+    status:'CONFIRMED',amountConfirmed:Number(amount||amountToCredit),
+    dateConfirmed:admin.firestore.FieldValue.serverTimestamp(),creditedAt:admin.firestore.FieldValue.serverTimestamp(),
+    balanceBeforeCredit:balanceBefore,balanceAfterCredit:balanceAfter
+   });
+   creditedAudit={userId:data.userId,amount:amountToCredit,balanceBefore,balanceAfter};
+  });
+  if(creditedAudit){
+   await recordDailyDepositCredit(creditedAudit.userId,creditedAudit.amount,'Fapshi',transId,creditedAudit.balanceBefore,creditedAudit.balanceAfter);
+   await bumpDailyCounter('deposits');
+  }
+  return res.status(200).json({message:creditedAudit?'Webhook traité.':'Transaction déjà traitée.'});
+ }catch(err){
+  console.error('[Fapshi webhook] Erreur:',err.message);
+  return res.status(500).json({error:'Erreur webhook.'});
+ }
 });
 
 app.post('/api/fapshi-check-status', checkAuth, async (req, res) => {
@@ -2309,19 +2324,32 @@ app.post('/api/fapshi-check-status', checkAuth, async (req, res) => {
         if (amountToCredit > 0) {
           const userRef = db.collection('users').doc(uid);
           let balanceBefore = 0, balanceAfter = amountToCredit;
+          let creditedNow = false;
           await db.runTransaction(async (t) => {
+            const freshTransDoc = await t.get(transRef);
+            if (!freshTransDoc.exists) throw new Error('Transaction introuvable.');
+            const freshTrans = freshTransDoc.data() || {};
+            if (String(freshTrans.status || '').toUpperCase() === 'CONFIRMED' || freshTrans.creditedAt) return;
+            const freshAmount = Number(freshTrans.amount || amountToCredit);
+            if (!Number.isSafeInteger(freshAmount) || freshAmount <= 0) throw new Error('Montant de recharge invalide.');
             const userDoc = await t.get(userRef);
             balanceBefore = userDoc.exists ? Number(userDoc.data().balance || 0) : 0;
-            balanceAfter = balanceBefore + amountToCredit;
+            balanceAfter = balanceBefore + freshAmount;
             if (userDoc.exists) t.update(userRef, { balance: balanceAfter });
             else t.set(userRef, { balance: balanceAfter }, { merge: true });
             t.update(transRef, {
               status: 'CONFIRMED',
-              dateConfirmed: admin.firestore.FieldValue.serverTimestamp()
+              dateConfirmed: admin.firestore.FieldValue.serverTimestamp(),
+              creditedAt: admin.firestore.FieldValue.serverTimestamp(),
+              balanceBeforeCredit: balanceBefore,
+              balanceAfterCredit: balanceAfter
             });
+            creditedNow = true;
           });
-          await recordDailyDepositCredit(uid, amountToCredit, 'Fapshi', transId, balanceBefore, balanceAfter);
-          await bumpDailyCounter('deposits');
+          if (creditedNow) {
+            await recordDailyDepositCredit(uid, amountToCredit, 'Fapshi', transId, balanceBefore, balanceAfter);
+            await bumpDailyCounter('deposits');
+          }
           credited = true;
           updatedStatus = 'CONFIRMED';
         } else {
@@ -8178,6 +8206,189 @@ adminRouter.post('/cache/clear', (req, res) => {
   FINANCIAL_SCHEMA_CACHE.clear();
   PAYMENT_SCHEMA_CACHE.clear();
   res.json({ success: true, message: 'Cache vidé.' });
+});
+
+
+// Finance admin endpoints: Firebase token + server-side admin allowlist.
+const ADMIN_FINANCE_EMAILS = new Set(['mcexauofficiel@gmail.com','exaucenapopolo2@gmail.com']);
+function checkAdminFinanceAccess(req,res,next){
+ const email=String(req.user?.email||'').trim().toLowerCase();
+ if(!ADMIN_FINANCE_EMAILS.has(email))return res.status(403).json({success:false,error:'Accès réservé aux administrateurs autorisés.'});
+ next();
+}
+function financeTimestampIso(value){const ms=getTimestampMs(value);return ms>0?new Date(ms).toISOString():null;}
+function financeDepositStatus(status){
+ const value=String(status||'').toLowerCase().trim();
+ if(['confirmed','completed','success','successful','succeeded','paid','validated','1'].includes(value))return 'CONFIRMED';
+ if(['failed','failure','rejected','cancelled','canceled','expired','error','reversed','-1','2'].includes(value))return 'FAILED';
+ if(['pending','processing','initiated','waiting','otp_required','in_progress'].includes(value))return 'PENDING';
+ return String(status||'UNKNOWN').toUpperCase();
+}
+app.post('/api/admin-finance/users/:userId/balance',checkAuth,checkAdminFinanceAccess,async(req,res)=>{
+ const userId=String(req.params.userId||'').trim();
+ const operation=String(req.body?.operation||'').trim();
+ const amount=Number(req.body?.amount);
+ const reason=String(req.body?.reason||'').trim().slice(0,500);
+ const requestId=String(req.body?.requestId||'').trim();
+ if(!userId)return res.status(400).json({success:false,error:'Utilisateur invalide.'});
+ if(!['add','subtract','set'].includes(operation))return res.status(400).json({success:false,error:'Opération invalide.'});
+ if(!Number.isSafeInteger(amount)||amount<0||amount>100000000||(operation!=='set'&&amount===0))return res.status(400).json({success:false,error:'Saisissez un montant entier valide en FCFA.'});
+ if(reason.length<3)return res.status(400).json({success:false,error:'Le motif est obligatoire (3 caractères minimum).'});
+ if(!/^[A-Za-z0-9_-]{12,100}$/.test(requestId))return res.status(400).json({success:false,error:'Identifiant de demande invalide.'});
+ const userRef=db.collection('users').doc(userId);
+ const requestHash=crypto.createHash('sha256').update(userId+'|'+requestId).digest('hex');
+ const logRef=db.collection('adminOperationLogs').doc('admin_balance_'+requestHash);
+ try{
+  const result=await db.runTransaction(async transaction=>{
+   const previousLog=await transaction.get(logRef);
+   if(previousLog.exists){
+    const previous=previousLog.data()||{};
+    return {alreadyApplied:true,balanceBefore:Number(previous.balanceBefore||0),newBalance:Number(previous.balanceAfter||0),delta:Number(previous.signedAmountXAF||0),reason:previous.reason||reason};
+   }
+   const userDoc=await transaction.get(userRef);
+   if(!userDoc.exists){const e=new Error('Utilisateur introuvable.');e.statusCode=404;throw e;}
+   const balanceBefore=Number(userDoc.data()?.balance||0);
+   if(!Number.isSafeInteger(balanceBefore)||balanceBefore<0){const e=new Error('Solde enregistré invalide.');e.statusCode=409;throw e;}
+   const newBalance=operation==='add'?balanceBefore+amount:operation==='subtract'?balanceBefore-amount:amount;
+   if(!Number.isSafeInteger(newBalance)||newBalance<0){const e=new Error('Cette opération ferait passer le solde sous zéro ou dépasserait la limite.');e.statusCode=400;throw e;}
+   const delta=newBalance-balanceBefore;
+   if(!delta){const e=new Error('Le nouveau solde est identique au solde actuel.');e.statusCode=400;throw e;}
+   transaction.update(userRef,{balance:newBalance,updatedAt:admin.firestore.FieldValue.serverTimestamp()});
+   transaction.set(logRef,{
+    type:'admin_balance_adjustment',category:'ajustement_admin',
+    action:delta>0?'Solde augmenté par l’administration':'Solde diminué par l’administration',
+    userId,amountXAF:Math.abs(delta),signedAmountXAF:delta,operation,reason,
+    balanceBefore,balanceAfter:newBalance,provider:'Administration',transactionId:requestId,
+    actorUid:req.user.uid,actorEmail:String(req.user.email||'').trim().toLowerCase(),
+    status:'CONFIRMED',source:'admin-console',createdAt:admin.firestore.FieldValue.serverTimestamp()
+   });
+   return {alreadyApplied:false,balanceBefore,newBalance,delta,reason};
+  });
+  res.set('Cache-Control','no-store, private');
+  return res.json({success:true,...result});
+ }catch(error){
+  console.error('[Admin finance] Ajustement solde:',error.message);
+  return res.status(error.statusCode||500).json({success:false,error:error.statusCode?error.message:'Impossible de modifier le solde. Aucune modification partielle conservée.'});
+ }
+});
+app.get('/api/admin-finance/users/:userId/audit',checkAuth,checkAdminFinanceAccess,async(req,res)=>{
+ const userId=String(req.params.userId||'').trim();
+ if(!userId)return res.status(400).json({success:false,error:'Utilisateur invalide.'});
+ try{
+  const userDoc=await db.collection('users').doc(userId).get();
+  if(!userDoc.exists)return res.status(404).json({success:false,error:'Utilisateur introuvable.'});
+  const userData=userDoc.data()||{};
+  const sources=[
+   {name:'paymentTransactions',provider:'NelsiusPay'},{name:'ashtechpayTransactions',provider:'AshTech Pay'},
+   {name:'fapshiTransactions',provider:'Fapshi'},{name:'transactions',provider:'Swychr'},
+   {name:'recharges',provider:'Recharge'},{name:'rechargements',provider:'Rechargement'},{name:'payments',provider:'Paiement'}
+  ];
+  const readSource=async source=>{
+   const ref=db.collection(source.name);
+   try{return {source:source.name,snapshot:await ref.where('userId','==',userId).orderBy('createdAt','desc').limit(8).get(),unordered:false};}
+   catch(_){try{return {source:source.name,snapshot:await ref.where('userId','==',userId).limit(8).get(),unordered:true};}
+    catch(error){console.warn('[Admin finance] '+source.name+': '+error.message);return {source:source.name,snapshot:null,unordered:true};}}
+  };
+  const readLogs=async()=>{
+   const ref=db.collection('adminOperationLogs').where('userId','==',userId);
+   try{return {snapshot:await ref.orderBy('createdAt','desc').limit(100).get(),ordered:true};}
+   catch(_){return {snapshot:await ref.limit(100).get(),ordered:false};}
+  };
+  const [logResult,...sourceResults]=await Promise.all([readLogs(),...sources.map(readSource)]);
+  const operationSnapshot=logResult.snapshot;
+  const operations=operationSnapshot.docs.map(doc=>{
+   const d=doc.data()||{};
+   return {id:doc.id,type:d.type||'operation',category:d.category||'autre',action:d.action||'Opération',
+    amountXAF:Number(d.amountXAF||0),signedAmountXAF:d.signedAmountXAF==null?null:Number(d.signedAmountXAF),
+    balanceBefore:d.balanceBefore==null?null:Number(d.balanceBefore),balanceAfter:d.balanceAfter==null?null:Number(d.balanceAfter),
+    reason:d.reason?String(d.reason).slice(0,500):null,provider:d.provider||null,transactionId:d.transactionId||null,
+    status:d.status||null,source:d.source||null,createdAt:financeTimestampIso(d.createdAt),createdAtMs:getTimestampMs(d.createdAt)};
+  }).sort((a,b)=>b.createdAtMs-a.createdAtMs);
+  const logByTransaction=new Map();
+  operations.forEach(e=>{if(e.transactionId&&!logByTransaction.has(String(e.transactionId)))logByTransaction.set(String(e.transactionId),e);});
+  const deposits=[];
+  sourceResults.forEach((result,i)=>{
+   if(!result.snapshot)return;
+   const source=sources[i];
+   result.snapshot.docs.forEach(doc=>{
+    const d=doc.data()||{};
+    if(source.name==='transactions'){
+     const kind=String(d.type||d.label||'').toLowerCase();
+     if(!kind.includes('recharge')&&!kind.includes('top up'))return;
+    }
+    if(source.name==='fapshiTransactions'&&String(d.type||'').toLowerCase().includes('transfert'))return;
+    const reference=String(d.reference||d.transId||d.fapshiTransId||d.transactionId||d.transaction_id||doc.id);
+    const log=logByTransaction.get(reference)||logByTransaction.get(doc.id)||null;
+    const requested=Number(d.requestedAmount??d.amount??d.amountXAF??d.amountConfirmed??d.total??0)||0;
+    const creditedRaw=d.creditedAmountXAF??d.amountConfirmed??d.amountCreditedXAF??d.amountXAF??null;
+    const created=d.createdAt||d.dateInitiated||d.created_at||d.dateCreated||d.timestamp||d.date||null;
+    const credited=d.creditedAt||d.dateConfirmed||d.completedAt||d.paidAt||null;
+    const checked=d.lastChecked||d.lastVerifiedAt||d.verifiedAt||d.dateChecked||d.checkedAt||null;
+    const status=financeDepositStatus(d.status||d.paymentStatus||d.state);
+    const isCredited=Boolean(log?.type==='deposit_credit'||credited||status==='CONFIRMED');
+    deposits.push({
+     id:doc.id,source:source.name,provider:d.provider||d.paymentProvider||source.provider,reference,status,
+     requestedAmount:requested,requestedCurrency:d.requestedCurrency||d.currency||d.devise||'XAF',
+     creditedAmountXAF:creditedRaw==null?(isCredited?requested:null):Number(creditedRaw),isCredited,
+     createdAt:financeTimestampIso(created),createdAtMs:getTimestampMs(created),
+     creditedAt:financeTimestampIso(credited||log?.createdAt),lastCheckedAt:financeTimestampIso(checked),
+     verifiedBy:d.verifiedBy||log?.source||null,
+     balanceBefore:log?.balanceBefore??(d.balanceBeforeCredit==null?null:Number(d.balanceBeforeCredit)),
+     balanceAfter:log?.balanceAfter??(d.balanceAfterCredit==null?(d.newBalanceAfterCredit==null?null:Number(d.newBalanceAfterCredit)):Number(d.balanceAfterCredit)),
+     failureReason:d.failureReason||d.error||d.message||null,queryOrdered:!result.unordered
+    });
+   });
+  });
+  deposits.sort((a,b)=>b.createdAtMs-a.createdAtMs);
+  const uniqueDeposits=[];const seen=new Set();
+  deposits.forEach(d=>{const key=d.source+'|'+d.id;if(seen.has(key))return;seen.add(key);uniqueDeposits.push(d);});
+  const lastDeposit=operations.find(e=>e.type==='deposit_credit'&&String(e.status||'').toUpperCase()==='CONFIRMED'&&e.balanceAfter!==null)||null;
+  const reconciliation={hasBaseline:Boolean(lastDeposit),actualBalance:Number(userData.balance||0)};
+  if(lastDeposit){
+   reconciliation.lastDepositAt=lastDeposit.createdAt;
+   reconciliation.balanceBeforeDeposit=lastDeposit.balanceBefore;
+   reconciliation.balanceAfterDeposit=lastDeposit.balanceAfter;
+   reconciliation.traceableSpend=0;reconciliation.traceableOrderCount=0;
+   reconciliation.traceableRefunds=0;reconciliation.traceableAdminDelta=0;
+   let expected=Number(lastDeposit.balanceAfter);
+   operations.filter(e=>e.createdAtMs>lastDeposit.createdAtMs).sort((a,b)=>a.createdAtMs-b.createdAtMs).forEach(e=>{
+    if(e.type==='order_debit'){reconciliation.traceableSpend+=e.amountXAF;reconciliation.traceableOrderCount++;expected-=e.amountXAF;}
+    else if(e.type==='order_refund'){reconciliation.traceableRefunds+=e.amountXAF;expected+=e.amountXAF;}
+    else if(e.type==='admin_balance_adjustment'||e.type==='referral_transfer'){
+     const delta=e.signedAmountXAF==null?Number(e.balanceAfter||0)-Number(e.balanceBefore||0):e.signedAmountXAF;
+     reconciliation.traceableAdminDelta+=delta;expected+=delta;
+    }else if(e.type==='deposit_credit')expected+=e.amountXAF;
+   });
+   reconciliation.expectedBalanceByLogs=expected;reconciliation.difference=reconciliation.actualBalance-expected;
+  }
+  reconciliation.limitedToLatest100Events=operationSnapshot.size>=100;
+  reconciliation.operationsOrdered=logResult.ordered;
+  res.set('Cache-Control','no-store, private');
+  return res.json({success:true,user:{id:userDoc.id,name:userData.displayName||userData.username||userData.name||'Utilisateur',email:userData.email||null,balance:Number(userData.balance||0)},
+   deposits:uniqueDeposits.slice(0,30),operations:operations.slice(0,40),reconciliation,operationLogCount:operationSnapshot.size,
+   unavailableDepositSources:sourceResults.filter(x=>!x.snapshot).map(x=>x.source)});
+ }catch(error){
+  console.error('[Admin finance] Audit:',error.message);
+  return res.status(500).json({success:false,error:'Impossible de charger le suivi financier de cet utilisateur.'});
+ }
+});
+app.get('/api/wallet/admin-adjustments',checkAuth,async(req,res)=>{
+ try{
+  const snapshot=await db.collection('adminOperationLogs')
+    .where('userId','==',req.user.uid)
+    .where('type','==','admin_balance_adjustment')
+    .limit(20).get();
+  const activities=snapshot.docs.map(doc=>({id:doc.id,...(doc.data()||{})}))
+   .filter(x=>x.type==='admin_balance_adjustment')
+   .map(x=>({id:x.id,signedAmountXAF:Number(x.signedAmountXAF||0),reason:String(x.reason||'').slice(0,500),
+    balanceBefore:x.balanceBefore==null?null:Number(x.balanceBefore),balanceAfter:x.balanceAfter==null?null:Number(x.balanceAfter),
+    createdAtMs:getTimestampMs(x.createdAt)})).sort((a,b)=>b.createdAtMs-a.createdAtMs).slice(0,20);
+  res.set('Cache-Control','no-store, private');
+  return res.json({success:true,activities});
+ }catch(error){
+  console.error('[Wallet] Admin adjustments:',error.message);
+  return res.status(500).json({success:false,error:'Impossible de charger les ajustements administrateur.'});
+ }
 });
 
 app.use('/api/admin', adminRouter);

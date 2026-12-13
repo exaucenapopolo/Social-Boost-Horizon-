@@ -77,6 +77,7 @@ export default async function handler(req, res) {
         }
 
         let refundAmount = 0;
+        const refundAuditRef = db.collection('adminOperationLogs').doc();
 
         await db.runTransaction(async (transaction) => {
             const currentOrderDoc = await transaction.get(orderRef);
@@ -91,13 +92,21 @@ export default async function handler(req, res) {
             const userBalance = userDoc.exists ? (userDoc.data().balance || 0) : 0;
 
             refundAmount = currentOrderData.cost || 0;
+            const balanceAfter = userBalance + refundAmount;
 
-            transaction.update(userRef, { balance: userBalance + refundAmount });
+            transaction.update(userRef, { balance: balanceAfter });
             transaction.update(orderRef, {
                 status: 'Annulée',
                 isRefunded: true,
                 refundAmount: refundAmount,
                 updatedAt: admin.firestore.FieldValue.serverTimestamp()
+            });
+            transaction.set(refundAuditRef, {
+                type: 'order_refund', category: 'remboursement', action: 'Remboursement de commande',
+                userId: uid, amountXAF: refundAmount, provider: 'EXO',
+                transactionId: currentOrderData.orderId || currentOrderDoc.id, status: 'CONFIRMED',
+                balanceBefore: userBalance, balanceAfter, source: 'exo-cancel-api',
+                createdAt: admin.firestore.FieldValue.serverTimestamp()
             });
         });
 
