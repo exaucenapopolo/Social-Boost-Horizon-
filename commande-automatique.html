@@ -6,9 +6,10 @@
     <title>Commandes Automatiques – Social Boost Horizon</title>
 
     <!-- Firebase -->
-    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+    <script src="/balance-sync.js?v=20261213-1"></script>
 
     <!-- Polices -->
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -2445,20 +2446,29 @@
     // ===================================================================
     // AUTH
     // ===================================================================
+    let userProfileUnsubscribe = null;
     auth.onAuthStateChanged(async (user) => {
+        if (typeof userProfileUnsubscribe === 'function') userProfileUnsubscribe();
+        userProfileUnsubscribe = null;
         if (user) {
             userId = user.uid;
             loadFavoritesLocal(); loadRecentOrdersLocal(); loadFavoritesRemote();
-            db.collection('users').doc(userId).onSnapshot(doc => {
-                if (doc.exists) {
-                    const d = doc.data();
-                    userBalance = Number(d.balance || 0);
+            userProfileUnsubscribe = window.SBHBalance.subscribe(db, userId, ({ exists, data: d, balance }) => {
+                if (exists) {
+                    userBalance = balance;
                     const country = d.country || 'Cameroun';
                     userCurrency = CURRENCY_CONFIG[country] || CURRENCY_CONFIG['Cameroun'];
                     document.getElementById('userBalance').textContent = formatPrice(userBalance);
                     balanceBefore.textContent = formatPrice(userBalance);
+                } else {
+                    userBalance = 0;
+                    document.getElementById('userBalance').textContent = formatPrice(0);
+                    balanceBefore.textContent = formatPrice(0);
                 }
-            }, err => console.warn('user snapshot error', err));
+            }, err => {
+                console.warn('user snapshot error', err);
+                document.getElementById('userBalance').textContent = 'Solde indisponible';
+            });
         } else {
             userId = null;
             userBalance = 0;

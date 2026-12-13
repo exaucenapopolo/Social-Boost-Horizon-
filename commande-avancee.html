@@ -9,9 +9,10 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/aos@2.3.4/dist/aos.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" />
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+  <script src="/balance-sync.js?v=20261213-1"></script>
   <style>
     :root {
       --adv-bg: #0C0C1D;
@@ -1103,20 +1104,29 @@
       }
     }
 
-        auth.onAuthStateChanged(async (user) => {
+        let userProfileUnsubscribe = null;
+    auth.onAuthStateChanged(async (user) => {
+      if (typeof userProfileUnsubscribe === 'function') userProfileUnsubscribe();
+      userProfileUnsubscribe = null;
       if (user) {
         userId=user.uid;
-        db.collection('users').doc(userId).onSnapshot(doc=>{
-          if(doc.exists){
-            const d=doc.data();
-            userBalanceXAF=Number(d.balance||0);
+        userProfileUnsubscribe = window.SBHBalance.subscribe(db, userId, ({ exists, data: d, balance }) => {
+          if(exists){
+            userBalanceXAF=balance;
             userBalance=userBalanceXAF;
             const country=d.country||'Cameroun';
             if(CURRENCY_CONFIG[country])userCurrency=CURRENCY_CONFIG[country];
             else if(CURRENCY_CONFIG[String(country).toLowerCase()])userCurrency=CURRENCY_CONFIG[String(country).toLowerCase()];
             document.getElementById('userBalance').textContent=formatPrice(userBalanceXAF);
+          } else {
+            userBalanceXAF=0;
+            userBalance=0;
+            document.getElementById('userBalance').textContent=formatPrice(0);
           }
-        },err=>console.warn('[Commande avancée] Solde indisponible:',err));
+        },err=>{
+          console.warn('[Commande avancée] Solde indisponible:',err);
+          document.getElementById('userBalance').textContent='Solde indisponible';
+        });
       } else {
         userId=null;userBalance=0;userBalanceXAF=0;
         document.getElementById('userBalance').textContent='Connectez-vous pour commander';

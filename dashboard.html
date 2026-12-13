@@ -11,6 +11,7 @@
   <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+  <script src="/balance-sync.js?v=20261213-1"></script>
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1609,9 +1610,8 @@
 
     function listenToUserData(userId) {
       if (unsubscribeUser) unsubscribeUser();
-      unsubscribeUser = db.collection('users').doc(userId).onSnapshot(doc => {
-        if (doc.exists) {
-          const d = doc.data();
+      unsubscribeUser = window.SBHBalance.subscribe(db, userId, ({ exists, data: d, balance }) => {
+        if (exists) {
           currentUserData = d;
           document.getElementById('userNameSpan').textContent = d.name || d.username || 'Utilisateur';
           const av = document.getElementById('headerAvatar');
@@ -1620,7 +1620,7 @@
           userCountry = d.country || 'Cameroun';
           userCurrency = CURRENCY_CONFIG[userCountry] || CURRENCY_CONFIG['Cameroun'];
           userHideBalance = (d.settings && d.settings.hideBalance) || false;
-          updateBalanceDisplay(d.balance || 0);
+          updateBalanceDisplay(balance);
           if (isNewUser(userId)) {
             checkGiftEligibility(userId).then(eligible => {
               if (eligible) showWelcomeModal();

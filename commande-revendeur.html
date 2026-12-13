@@ -6,12 +6,10 @@
   <title>Espace Revendeur – Social Boost Horizon</title>
 
   <!-- Firebase SDK -->
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js">
-  </script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js">
-  </script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js">
-  </script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+  <script src="/balance-sync.js?v=20261213-1"></script>
 
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1345,16 +1343,15 @@
 
       if (user) {
         document.getElementById('userId').value = user.uid;
-        userProfileUnsubscribe = db.collection('users').doc(user.uid).onSnapshot((userDoc) => {
-          if (!userDoc.exists) {
+        userProfileUnsubscribe = window.SBHBalance.subscribe(db, user.uid, ({ exists, data, balance }) => {
+          if (!exists) {
             userBalanceXAF = 0;
             userBalance = 0;
             document.getElementById('userBalance').textContent = formatPrice(0);
             return;
           }
 
-          const data = userDoc.data() || {};
-          userBalanceXAF = Number(data.balance || 0);
+          userBalanceXAF = balance;
           userBalance = userBalanceXAF;
           const country = data.country || data.pays || 'Cameroun';
           if (CURRENCY_CONFIG[country]) userCurrency = CURRENCY_CONFIG[country];
