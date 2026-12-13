@@ -2774,6 +2774,9 @@ function financeBadge(status,credited){
 }
 function renderCustomerFinanceAudit(audit){
  if(!audit||!audit.success)return '<section id="customerFinancePanel" style="margin:18px 0;padding:14px;border:1px solid rgba(251,113,133,.25);border-radius:8px;"><strong style="color:var(--warning);">Suivi financier indisponible</strong><p style="font-size:.78rem;color:var(--text-muted);">'+esc(audit&&audit.error||'Données financières indisponibles.')+'</p></section>';
+ const balanceWarning=audit.user&&audit.user.balanceIssue
+  ?'<div style="padding:10px 12px;margin-bottom:12px;border:1px solid rgba(251,191,36,.3);border-radius:6px;color:var(--warning);font-size:.76rem;"><strong>Solde historique à vérifier.</strong> '+esc(audit.user.balanceIssue)+'. Pour le corriger, utilisez « Définir un nouveau solde » afin de remplacer explicitement cette ancienne valeur.</div>'
+  :'';
  const deposits=Array.isArray(audit.deposits)?audit.deposits:[];
  const operations=Array.isArray(audit.operations)?audit.operations:[];
  const rec=audit.reconciliation||{};
@@ -2806,6 +2809,7 @@ function renderCustomerFinanceAudit(audit){
  if(deposits.some(function(d){return d.queryOrdered===false;}))reconcile+='<p style="font-size:.72rem;color:var(--warning);">Une source de recharge n’a pas pu être triée par date.</p>';
  const latestAmount=last?(last.creditedAmountXAF==null?last.requestedAmount:last.creditedAmountXAF):null;
  return '<section id="customerFinancePanel" style="margin:20px 0;padding:16px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);">'
+  +balanceWarning
   +'<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;"><div><div class="cd-section-label" style="margin:0;"><i class="fas fa-scale-balanced"></i> Suivi du solde & des recharges</div><div style="font-size:.72rem;color:var(--text-muted);margin-top:4px;">Solde actuel : <strong class="customer-finance-current-balance" style="color:var(--gold);">'+Number(audit.user&&audit.user.balance||0).toLocaleString('fr-FR')+' FCFA</strong></div></div><button type="button" class="btn btn-gold btn-sm" onclick="toggleCustomerBalanceEditor()"><i class="fas fa-coins"></i> Modifier le solde</button></div>'
   +'<div id="customerBalanceEditor" style="display:none;padding:14px;border:1px solid rgba(251,191,36,.24);border-radius:7px;margin-bottom:16px;"><div style="font-weight:700;margin-bottom:10px;">Ajustement administratif</div>'
   +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;"><label style="font-size:.76rem;color:var(--text-muted);">Opération<select id="customerBalanceOperation" class="modal-select" style="margin-top:5px;"><option value="add">Augmenter le solde</option><option value="subtract">Diminuer le solde</option><option value="set">Définir un nouveau solde</option></select></label>'
@@ -2891,7 +2895,7 @@ async function openCustomerDetail(id){
     ]);
     if(!d.success)throw new Error(d.error||'Indisponible');
     const c=d.customer;
-    if(financeAudit.success&&financeAudit.user)c.balance=Number(financeAudit.user.balance||0);
+    if(financeAudit.success&&financeAudit.user)c.balance=financeAudit.user.balanceIssue?null:Number(financeAudit.user.balance||0);
     const phone=String(c.phone||'').replace(/[^0-9]/g,'');
     const initial=(c.name||c.username||'U').charAt(0).toUpperCase();
     const downloaded=getDownloadedCustomerIds();const wasDownloaded=downloaded.includes(c.id);
@@ -2912,7 +2916,7 @@ async function openCustomerDetail(id){
       <div class="cd-metrics">
         <div class="cd-metric"><div class="cd-metric-label">Commandes</div><div class="cd-metric-value blue">${Number(c.totalOrders||0).toLocaleString('fr-FR')}</div></div>
         <div class="cd-metric"><div class="cd-metric-label">Total dépensé</div><div class="cd-metric-value green">${Number(d.derivedSpendPriceXAF??c.totalSpent??0).toLocaleString('fr-FR')}<span class="unit">FCFA</span></div></div>
-        <div class="cd-metric"><div class="cd-metric-label">Solde</div><div class="cd-metric-value gold"><span id="customerDetailBalanceValue">${Number(c.balance||0).toLocaleString('fr-FR')}</span><span class="unit">FCFA</span></div></div>
+        <div class="cd-metric"><div class="cd-metric-label">Solde</div><div class="cd-metric-value gold"><span id="customerDetailBalanceValue">${c.balance==null?'À vérifier':Number(c.balance||0).toLocaleString('fr-FR')}</span><span class="unit">FCFA</span></div></div>
         <div class="cd-metric"><div class="cd-metric-label">Marge brute générée</div><div class="cd-metric-value" style="color:var(--gold);">${Number(d.totalGrossProfitXAF??c.totalGrossProfitXAF??0).toLocaleString('fr-FR')}<span class="unit">FCFA</span></div></div>
       </div>
       <p style="font-size:.75rem;color:var(--text-dim);margin:-10px 0 18px;line-height:1.5;">Le total inclut les commandes en attente, en cours et terminées. Les commandes annulées ou rejetées sont exclues. La marge est calculée sur les commandes réussies, terminées ou en cours.</p>
