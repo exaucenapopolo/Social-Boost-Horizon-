@@ -8209,13 +8209,7 @@ adminRouter.post('/cache/clear', (req, res) => {
 });
 
 
-// Finance admin endpoints: Firebase token + server-side admin allowlist.
-const ADMIN_FINANCE_EMAILS = new Set(['mcexauofficiel@gmail.com','exaucenapopolo2@gmail.com']);
-function checkAdminFinanceAccess(req,res,next){
- const email=String(req.user?.email||'').trim().toLowerCase();
- if(!ADMIN_FINANCE_EMAILS.has(email))return res.status(403).json({success:false,error:'Accès réservé aux administrateurs autorisés.'});
- next();
-}
+// Les routes financières utilisent le jeton de session signé de mc.html.
 function financeTimestampIso(value){const ms=getTimestampMs(value);return ms>0?new Date(ms).toISOString():null;}
 function financeDepositStatus(status){
  const value=String(status||'').toLowerCase().trim();
@@ -8224,7 +8218,7 @@ function financeDepositStatus(status){
  if(['pending','processing','initiated','waiting','otp_required','in_progress'].includes(value))return 'PENDING';
  return String(status||'UNKNOWN').toUpperCase();
 }
-app.post('/api/admin-finance/users/:userId/balance',checkAuth,checkAdminFinanceAccess,async(req,res)=>{
+adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
  const userId=String(req.params.userId||'').trim();
  const operation=String(req.body?.operation||'').trim();
  const amount=Number(req.body?.amount);
@@ -8271,7 +8265,7 @@ app.post('/api/admin-finance/users/:userId/balance',checkAuth,checkAdminFinanceA
   return res.status(error.statusCode||500).json({success:false,error:error.statusCode?error.message:'Impossible de modifier le solde. Aucune modification partielle conservée.'});
  }
 });
-app.get('/api/admin-finance/users/:userId/audit',checkAuth,checkAdminFinanceAccess,async(req,res)=>{
+adminRouter.get('/finance/users/:userId/audit',async(req,res)=>{
  const userId=String(req.params.userId||'').trim();
  if(!userId)return res.status(400).json({success:false,error:'Utilisateur invalide.'});
  try{

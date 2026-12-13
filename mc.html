@@ -2755,14 +2755,143 @@ function renderCustomers(){
     }else{banner.style.display='none';}
   }
 }
+
+let activeFinanceCustomerId=null;
+let customerBalanceRequestId=null;
+let customerBalanceSaving=false;
+function financeFormatDate(value){
+ if(!value)return '—';
+ const date=new Date(value);
+ return Number.isNaN(date.getTime())?'—':date.toLocaleString('fr-FR');
+}
+function financeBadge(status,credited){
+ const value=String(status||'INCONNU').toUpperCase();
+ let label=value,color='#94a3b8',background='rgba(148,163,184,.12)';
+ if(credited||value==='CONFIRMED'){label='Créditée';color='#34d399';background='rgba(52,211,153,.12)';}
+ else if(value==='PENDING'){label='En attente';color='#fbbf24';background='rgba(251,191,36,.12)';}
+ else if(value==='FAILED'){label='Échouée / annulée';color='#fb7185';background='rgba(251,113,133,.12)';}
+ return '<span style="display:inline-flex;padding:4px 8px;border-radius:20px;background:'+background+';color:'+color+';font-size:.72rem;font-weight:700;white-space:nowrap;">'+esc(label)+'</span>';
+}
+function renderCustomerFinanceAudit(audit){
+ if(!audit||!audit.success)return '<section id="customerFinancePanel" style="margin:18px 0;padding:14px;border:1px solid rgba(251,113,133,.25);border-radius:8px;"><strong style="color:var(--warning);">Suivi financier indisponible</strong><p style="font-size:.78rem;color:var(--text-muted);">'+esc(audit&&audit.error||'Données financières indisponibles.')+'</p></section>';
+ const deposits=Array.isArray(audit.deposits)?audit.deposits:[];
+ const operations=Array.isArray(audit.operations)?audit.operations:[];
+ const rec=audit.reconciliation||{};
+ const last=deposits[0]||null;
+ const depositRows=deposits.slice(0,12).map(function(d){
+  const amount=d.creditedAmountXAF==null?d.requestedAmount:d.creditedAmountXAF;
+  return '<tr><td>'+esc(d.provider||d.source)+'</td><td>'+esc(d.reference||d.id)+'</td><td>'+Number(amount||0).toLocaleString('fr-FR')+' FCFA</td><td>'+financeBadge(d.status,d.isCredited)+'</td><td>'+esc(financeFormatDate(d.createdAt))+'</td><td>'+esc(financeFormatDate(d.creditedAt))+'</td><td>'+esc(financeFormatDate(d.lastCheckedAt))+'</td></tr>';
+ }).join('');
+ const operationRows=operations.slice(0,12).map(function(o){
+  const delta=o.signedAmountXAF==null?Number(o.amountXAF||0):Number(o.signedAmountXAF);
+  return '<tr><td>'+esc(o.action||o.type)+'</td><td>'+(delta>0?'+':delta<0?'-':'')+Math.abs(delta).toLocaleString('fr-FR')+' FCFA</td><td>'+esc(o.reason||o.serviceName||o.provider||'—')+'</td><td>'+esc(financeFormatDate(o.createdAt))+'</td></tr>';
+ }).join('');
+ let reconcile='';
+ if(rec.hasBaseline){
+  const difference=Number(rec.difference||0);
+  reconcile='<div class="cd-metrics" style="margin-top:10px;">'
+   +'<div class="cd-metric"><div class="cd-metric-label">Solde après dépôt</div><div class="cd-metric-value">'+Number(rec.balanceAfterDeposit||0).toLocaleString('fr-FR')+'<span class="unit">FCFA</span></div></div>'
+   +'<div class="cd-metric"><div class="cd-metric-label">Commandes débitées</div><div class="cd-metric-value">'+Number(rec.traceableSpend||0).toLocaleString('fr-FR')+'<span class="unit">FCFA · '+Number(rec.traceableOrderCount||0)+' op.</span></div></div>'
+   +'<div class="cd-metric"><div class="cd-metric-label">Remboursements tracés</div><div class="cd-metric-value">'+Number(rec.traceableRefunds||0).toLocaleString('fr-FR')+'<span class="unit">FCFA</span></div></div>'
+   +'<div class="cd-metric"><div class="cd-metric-label">Ajustements admin nets</div><div class="cd-metric-value">'+Number(rec.traceableAdminDelta||0).toLocaleString('fr-FR')+'<span class="unit">FCFA</span></div></div></div>'
+   +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:10px;">'
+   +'<div style="padding:12px;border:1px solid var(--border);border-radius:6px;"><small style="color:var(--text-muted);">Solde théorique journalisé</small><div style="font-size:1.1rem;font-weight:800;">'+Number(rec.expectedBalanceByLogs||0).toLocaleString('fr-FR')+' FCFA</div></div>'
+   +'<div style="padding:12px;border:1px solid var(--border);border-radius:6px;"><small style="color:var(--text-muted);">Écart avec le solde actuel</small><div style="font-size:1.1rem;font-weight:800;color:'+(Math.abs(difference)<1?'var(--green)':'var(--warning)')+';">'+(difference>0?'+':'')+difference.toLocaleString('fr-FR')+' FCFA</div></div></div>'
+   +'<p style="font-size:.72rem;color:var(--text-dim);">Base du calcul : '+esc(financeFormatDate(rec.lastDepositAt))+'.</p>';
+ }else{
+  reconcile='<p style="font-size:.78rem;color:var(--text-muted);padding:12px;background:var(--surface-2);border-radius:6px;">Aucun dépôt confirmé avec un solde avant/après fiable n’a été retrouvé dans le journal. L’historique ancien ne permet pas un rapprochement exact.</p>';
+ }
+ if(rec.limitedToLatest100Events||!rec.operationsOrdered)reconcile+='<p style="font-size:.72rem;color:var(--warning);">Journal limité ou tri incomplet : rapprochement indicatif, non exhaustif.</p>';
+ if((audit.unavailableDepositSources||[]).length)reconcile+='<p style="font-size:.72rem;color:var(--warning);">Sources illisibles : '+esc(audit.unavailableDepositSources.join(', '))+'</p>';
+ if(deposits.some(function(d){return d.queryOrdered===false;}))reconcile+='<p style="font-size:.72rem;color:var(--warning);">Une source de recharge n’a pas pu être triée par date.</p>';
+ const latestAmount=last?(last.creditedAmountXAF==null?last.requestedAmount:last.creditedAmountXAF):null;
+ return '<section id="customerFinancePanel" style="margin:20px 0;padding:16px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);">'
+  +'<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;"><div><div class="cd-section-label" style="margin:0;"><i class="fas fa-scale-balanced"></i> Suivi du solde & des recharges</div><div style="font-size:.72rem;color:var(--text-muted);margin-top:4px;">Solde actuel : <strong class="customer-finance-current-balance" style="color:var(--gold);">'+Number(audit.user&&audit.user.balance||0).toLocaleString('fr-FR')+' FCFA</strong></div></div><button type="button" class="btn btn-gold btn-sm" onclick="toggleCustomerBalanceEditor()"><i class="fas fa-coins"></i> Modifier le solde</button></div>'
+  +'<div id="customerBalanceEditor" style="display:none;padding:14px;border:1px solid rgba(251,191,36,.24);border-radius:7px;margin-bottom:16px;"><div style="font-weight:700;margin-bottom:10px;">Ajustement administratif</div>'
+  +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;"><label style="font-size:.76rem;color:var(--text-muted);">Opération<select id="customerBalanceOperation" class="modal-select" style="margin-top:5px;"><option value="add">Augmenter le solde</option><option value="subtract">Diminuer le solde</option><option value="set">Définir un nouveau solde</option></select></label>'
+  +'<label style="font-size:.76rem;color:var(--text-muted);">Montant en FCFA<input id="customerBalanceAmount" class="modal-select" type="number" min="0" step="1" inputmode="numeric" placeholder="Montant / nouveau solde" style="margin-top:5px;"></label></div>'
+  +'<label style="display:block;font-size:.76rem;color:var(--text-muted);margin-top:10px;">Motif obligatoire — visible par le client<textarea id="customerBalanceReason" class="msg-area" rows="3" maxlength="500" placeholder="Expliquez la raison de cet ajustement..." style="margin-top:5px;min-height:74px;"></textarea></label>'
+  +'<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:10px;"><button type="button" class="btn btn-outline btn-sm" onclick="toggleCustomerBalanceEditor(false)">Annuler</button><button type="button" class="btn btn-primary btn-sm" id="customerBalanceSubmit" onclick="submitCustomerBalanceChange()"><i class="fas fa-check"></i> Enregistrer l’ajustement</button></div>'
+  +'<p style="font-size:.7rem;color:var(--text-dim);margin:9px 0 0;">Le solde et son journal sont écrits dans une seule transaction. Une même demande ne peut pas être appliquée deux fois.</p></div>'
+  +'<div class="cd-section-label"><i class="fas fa-circle-info"></i> Dernière recharge repérée</div><div class="cd-metrics">'
+  +'<div class="cd-metric"><div class="cd-metric-label">Montant</div><div class="cd-metric-value">'+(latestAmount==null?'—':Number(latestAmount).toLocaleString('fr-FR'))+'<span class="unit">FCFA</span></div></div>'
+  +'<div class="cd-metric"><div class="cd-metric-label">Fournisseur / statut</div><div class="cd-metric-value" style="font-size:.9rem;">'+(last?esc(last.provider)+'<br>'+financeBadge(last.status,last.isCredited):'Aucune recharge')+'</div></div>'
+  +'<div class="cd-metric"><div class="cd-metric-label">Solde avant crédit</div><div class="cd-metric-value">'+(last&&last.balanceBefore!=null?Number(last.balanceBefore).toLocaleString('fr-FR'):'—')+'<span class="unit">FCFA</span></div></div>'
+  +'<div class="cd-metric"><div class="cd-metric-label">Solde après crédit</div><div class="cd-metric-value">'+(last&&last.balanceAfter!=null?Number(last.balanceAfter).toLocaleString('fr-FR'):'—')+'<span class="unit">FCFA</span></div></div></div>'
+  +'<div class="cd-section-label" style="margin-top:18px;"><i class="fas fa-calculator"></i> Rapprochement depuis le dernier dépôt confirmé</div>'+reconcile
+  +'<div class="cd-section-label" style="margin-top:18px;"><i class="fas fa-money-bill-transfer"></i> Dernières tentatives de recharge</div>'
+  +(deposits.length?'<div class="table-wrap"><table style="min-width:760px;"><thead><tr><th>Fournisseur</th><th>Référence</th><th>Montant</th><th>Statut</th><th>Demandée</th><th>Créditée</th><th>Vérifiée</th></tr></thead><tbody>'+depositRows+'</tbody></table></div>':'<p style="font-size:.78rem;color:var(--text-muted);">Aucune recharge retrouvée dans les sources examinées.</p>')
+  +'<div class="cd-section-label" style="margin-top:18px;"><i class="fas fa-list"></i> Derniers mouvements du solde</div>'
+  +(operations.length?'<div class="table-wrap"><table style="min-width:650px;"><thead><tr><th>Opération</th><th>Montant net</th><th>Motif / détail</th><th>Date</th></tr></thead><tbody>'+operationRows+'</tbody></table></div>':'<p style="font-size:.78rem;color:var(--text-muted);">Aucun mouvement enregistré pour ce compte.</p>')
+  +'<p style="font-size:.69rem;color:var(--text-dim);margin:10px 0 0;">Lecture ciblée : un profil, jusqu’à 100 mouvements récents et 8 tentatives de recharge par source. Les anciennes opérations non journalisées ne sont pas reconstituables.</p></section>';
+}
+function createCustomerBalanceRequestId(){
+ if(window.crypto&&typeof window.crypto.randomUUID==='function')return window.crypto.randomUUID();
+ return 'admin-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+}
+function toggleCustomerBalanceEditor(force){
+ const editor=document.getElementById('customerBalanceEditor');
+ if(!editor)return;
+ const open=typeof force==='boolean'?force:editor.style.display==='none';
+ editor.style.display=open?'block':'none';
+ if(open&&!customerBalanceRequestId)customerBalanceRequestId=createCustomerBalanceRequestId();
+}
+async function refreshCustomerFinanceAudit(userId){
+ const panel=document.getElementById('customerFinancePanel');
+ if(!panel)return;
+ panel.innerHTML='<div class="loading">Actualisation du suivi financier…</div>';
+ const audit=await fetchAdmin('/finance/users/'+encodeURIComponent(userId)+'/audit');
+ panel.outerHTML=renderCustomerFinanceAudit(audit);
+}
+async function submitCustomerBalanceChange(){
+ if(customerBalanceSaving)return;
+ const userId=activeFinanceCustomerId;
+ const operation=document.getElementById('customerBalanceOperation')?.value||'add';
+ const amount=Number(document.getElementById('customerBalanceAmount')?.value);
+ const reason=(document.getElementById('customerBalanceReason')?.value||'').trim();
+ if(!userId)return showToast('Aucun client sélectionné.');
+ if(!Number.isSafeInteger(amount)||amount<0||amount>100000000||(operation!=='set'&&amount===0))return showToast('Montant invalide : saisissez un nombre entier en FCFA.');
+ if(reason.length<3)return showToast('Le motif est obligatoire (3 caractères minimum).');
+ if(!customerBalanceRequestId)customerBalanceRequestId=createCustomerBalanceRequestId();
+ const action=operation==='add'?'augmenter':operation==='subtract'?'diminuer':'définir';
+ if(!confirm('Confirmer : '+action+' le solde de '+amount.toLocaleString('fr-FR')+' FCFA ?\n\nMotif visible par le client : '+reason))return;
+ customerBalanceSaving=true;
+ const button=document.getElementById('customerBalanceSubmit');
+ if(button){button.disabled=true;button.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Enregistrement…';}
+ try{
+  const result=await fetchAdmin('/finance/users/'+encodeURIComponent(userId)+'/balance',{
+   method:'POST',body:JSON.stringify({amount:amount,operation:operation,reason:reason,requestId:customerBalanceRequestId})
+  });
+  customerBalanceRequestId=null;
+  const customer=allCustomers.find(function(item){return item.id===userId;});
+  if(customer)customer.balance=Number(result.newBalance||0);
+  showToast('Solde mis à jour : '+Number(result.newBalance||0).toLocaleString('fr-FR')+' FCFA');
+  const balance=document.getElementById('customerDetailBalanceValue');
+  if(balance)balance.textContent=Number(result.newBalance||0).toLocaleString('fr-FR');
+  await refreshCustomerFinanceAudit(userId);
+ }catch(error){
+  showError('Modification du solde : '+error.message);
+ }finally{
+  customerBalanceSaving=false;
+  const currentButton=document.getElementById('customerBalanceSubmit');
+  if(currentButton){currentButton.disabled=false;currentButton.innerHTML='<i class="fas fa-check"></i> Enregistrer l’ajustement';}
+ }
+}
+
 async function openCustomerDetail(id){
   if(!id)return;
   document.getElementById('customerDetailBody').innerHTML='<div class="loading"><i class="fas fa-circle-notch"></i> Chargement…</div>';
   document.getElementById('customerModal').classList.add('active');
   try{
-    const d=await fetchAdmin('/customers/'+encodeURIComponent(id));
+    activeFinanceCustomerId=id;
+    customerBalanceRequestId=null;
+    const [d,financeAudit]=await Promise.all([
+      fetchAdmin('/customers/'+encodeURIComponent(id)),
+      fetchAdmin('/finance/users/'+encodeURIComponent(id)+'/audit').catch(error=>({success:false,error:error.message}))
+    ]);
     if(!d.success)throw new Error(d.error||'Indisponible');
     const c=d.customer;
+    if(financeAudit.success&&financeAudit.user)c.balance=Number(financeAudit.user.balance||0);
     const phone=String(c.phone||'').replace(/[^0-9]/g,'');
     const initial=(c.name||c.username||'U').charAt(0).toUpperCase();
     const downloaded=getDownloadedCustomerIds();const wasDownloaded=downloaded.includes(c.id);
@@ -2783,7 +2912,7 @@ async function openCustomerDetail(id){
       <div class="cd-metrics">
         <div class="cd-metric"><div class="cd-metric-label">Commandes</div><div class="cd-metric-value blue">${Number(c.totalOrders||0).toLocaleString('fr-FR')}</div></div>
         <div class="cd-metric"><div class="cd-metric-label">Total dépensé</div><div class="cd-metric-value green">${Number(d.derivedSpendPriceXAF??c.totalSpent??0).toLocaleString('fr-FR')}<span class="unit">FCFA</span></div></div>
-        <div class="cd-metric"><div class="cd-metric-label">Solde</div><div class="cd-metric-value gold">${Number(c.balance||0).toLocaleString('fr-FR')}<span class="unit">FCFA</span></div></div>
+        <div class="cd-metric"><div class="cd-metric-label">Solde</div><div class="cd-metric-value gold"><span id="customerDetailBalanceValue">${Number(c.balance||0).toLocaleString('fr-FR')}</span><span class="unit">FCFA</span></div></div>
         <div class="cd-metric"><div class="cd-metric-label">Marge brute générée</div><div class="cd-metric-value" style="color:var(--gold);">${Number(d.totalGrossProfitXAF??c.totalGrossProfitXAF??0).toLocaleString('fr-FR')}<span class="unit">FCFA</span></div></div>
       </div>
       <p style="font-size:.75rem;color:var(--text-dim);margin:-10px 0 18px;line-height:1.5;">Le total inclut les commandes en attente, en cours et terminées. Les commandes annulées ou rejetées sont exclues. La marge est calculée sur les commandes réussies, terminées ou en cours.</p>
@@ -2797,11 +2926,12 @@ async function openCustomerDetail(id){
         ${c.email?`<button class="btn btn-outline btn-sm" onclick="sendCustomerEmail('${escAttr(c.id)}','${escAttr(c.name||'')}','','platform_feedback')"><i class="fas fa-star"></i> Avis</button>`:''}
         ${phone?`<a class="btn btn-wa btn-sm" href="https://wa.me/${escAttr(phone)}" target="_blank" rel="noopener"><i class="fab fa-whatsapp"></i> WhatsApp</a>`:''}
       </div>
+      ${renderCustomerFinanceAudit(financeAudit)}
       <div class="cd-section-label"><i class="fas fa-receipt"></i> Historique</div>
       <div class="table-wrap"><table><thead><tr><th>Date</th><th>Référence</th><th>Service</th><th>Qté</th><th>Payé</th><th>Coût</th><th>Marge</th><th>Statut</th></tr></thead><tbody>${orders||'<tr><td colspan="8" class="loading">Aucune commande.</td></tr>'}</tbody></table></div>`;
   }catch(e){document.getElementById('customerDetailBody').innerHTML=`<p class="error-msg" style="display:block;">${esc(e.message)}</p>`;}
 }
-function closeCustomerModal(){document.getElementById('customerModal').classList.remove('active');}
+function closeCustomerModal(){document.getElementById('customerModal').classList.remove('active');activeFinanceCustomerId=null;customerBalanceRequestId=null;}
 
 async function loadStores(reset=false){
   if(storesLoading)return;
