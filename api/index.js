@@ -3365,51 +3365,36 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
 }
 
 app.get('/api/_verify-ashtech-endpoints-2026-12-14-8f22', async (req, res) => {
-  const targets = [
-    'https://ashtechpay.com/v1/countries',
-    'https://api.ashtechpay.com/v1/countries',
-    'https://ashtechpay.top/v1/countries',
-    'https://api.ashtechpay.top/v1/countries',
-    'https://ashtechpay.com/api/v1/countries',
-    'https://api.ashtechpay.com/api/v1/countries',
+  const docsPaths = [
+    '/docs/quickstart',
+    '/docs/authentication',
+    '/docs/direct-api/wallets-conversions',
+    '/docs/reference/countries',
   ];
-  const results = [];
-  for (const url of targets) {
+  const docs = await Promise.all(docsPaths.map(async (path) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 10000);
     try {
-      const response = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' }, redirect: 'follow', signal: controller.signal });
-      try { await response.body?.cancel(); } catch (_) {}
-      results.push({ requested: url, status: response.status, ok: response.ok, finalUrl: response.url, contentType: response.headers.get('content-type') || '' });
+      const response = await fetch('https://doc.ashtechpay.com' + path, { headers: { Accept: 'text/html,application/xhtml+xml' }, redirect: 'follow', signal: controller.signal });
+      const html = await response.text();
+      const mainStart = html.indexOf('<main');
+      const mainEnd = mainStart >= 0 ? html.indexOf('</main>', mainStart) : -1;
+      const article = mainStart >= 0 && mainEnd > mainStart ? html.slice(mainStart, mainEnd) : html;
+      const flat = article.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#x27;/g, "'");
+      const terms = ['https://', 'base url', 'baseURL', 'user_id', 'Bearer', 'Authorization', 'api key', 'source', 'target', 'from', 'to', 'currency', 'wallet', 'amount', 'reference', 'conversion', 'status', 'country', 'operator', 'CDF', 'XAF'];
+      const snippets = [];
+      for (const term of terms) {
+        const pos = flat.toLowerCase().indexOf(term.toLowerCase());
+        if (pos >= 0) snippets.push({ term, text: flat.slice(Math.max(0, pos - 350), Math.min(flat.length, pos + 1500)) });
+      }
+      return { path, status: response.status, finalUrl: response.url, title: (html.match(/<title[^>]*>(.*?)<\/title>/i) || [])[1] || '', articleLength: article.length, text: flat.slice(0, 15000), snippets };
     } catch (error) {
-      results.push({ requested: url, error: error.name === 'AbortError' ? 'TIMEOUT' : (error.cause?.code || error.message) });
+      return { path, error: error.name === 'AbortError' ? 'TIMEOUT' : (error.cause?.code || error.message) };
     } finally {
       clearTimeout(timer);
     }
-  }
-  const docsController = new AbortController();
-  const docsTimer = setTimeout(() => docsController.abort(), 10000);
-  let docs;
-  try {
-    const response = await fetch('https://doc.ashtechpay.com/docs/direct-api/overview', { headers: { Accept: 'text/html,application/xhtml+xml' }, redirect: 'follow', signal: docsController.signal });
-    const html = await response.text();
-    const flat = html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#x27;/g, "'");
-    const terms = ['base url', 'baseURL', 'api base', 'https://ashtechpay', 'Authorization', 'Bearer', '/v1/conversions', 'source_wallet', 'target_wallet', 'from_wallet', 'to_wallet', 'from_currency', 'to_currency', 'source_currency', 'target_currency', 'destination_currency', 'wallet_id', 'user_id', 'amount', 'exchange_rate', 'conversion_id', 'status', '/v1/wallets', '/v1/collect'];
-    const snippets = [];
-    for (const term of terms) {
-      let pos = flat.toLowerCase().indexOf(term.toLowerCase());
-      if (pos >= 0) snippets.push({ term, text: flat.slice(Math.max(0, pos - 500), Math.min(flat.length, pos + 1800)) });
-    }
-    const links = Array.from(html.matchAll(/href="([^"]+)"/g), match => match[1])
-      .filter(href => href.includes('/docs/direct-api/') || href.includes('/api/') || href.includes('openapi'))
-      .slice(0, 100);
-    docs = { status: response.status, finalUrl: response.url, contentType: response.headers.get('content-type') || '', length: html.length, textPreview: flat.slice(-12000), snippets, links };
-  } catch (error) {
-    docs = { error: error.name === 'AbortError' ? 'TIMEOUT' : (error.cause?.code || error.message) };
-  } finally {
-    clearTimeout(docsTimer);
-  }
-  return res.json({ testedAt: new Date().toISOString(), results, docs });
+  }));
+  return res.json({ testedAt: new Date().toISOString(), docs });
 });
 
 app.get('/api/ashtechpay/countries', checkAuth, async (req, res) => {
