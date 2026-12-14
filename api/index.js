@@ -16,7 +16,8 @@ app.use(cors({
 app.use(express.json({
   limit: '10mb',
   verify: (req, res, buffer) => {
-    if (String(req.originalUrl || req.url || '').split('?')[0].endsWith('/api/ashtechpay/webhook')) {
+    const requestPath = String(req.originalUrl || req.url || '').split('?')[0];
+    if (requestPath.includes('/ashtechpay/webhook')) {
       req.rawBody = Buffer.from(buffer);
     }
   },
@@ -3800,8 +3801,19 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
   if (!countryCode || !currency || !operator || phone.length < 7 || phone.length > 15) {
     return res.status(400).json({ success: false, error: 'Pays, opérateur, numéro et montant sont requis.' });
   }
-  if (!process.env.ASHTECH_WEBHOOK_SECRET) {
-    return res.status(500).json({ success: false, error: 'Le secret webhook AshTech est absent de la configuration serveur.' });
+  const webhookSecret = String(process.env.ASHTECH_WEBHOOK_SECRET || '').trim();
+  if (!webhookSecret.startsWith('whsec_')) {
+    return res.status(503).json({
+      success: false,
+      unavailable: true,
+      error: 'Le secret webhook Direct API AshTech doit être le secret whsec_… actif du tableau de bord. Aucune collecte ne sera lancée avant sa configuration.',
+    });
+  }
+
+  try {
+    getAshtechApiKey();
+  } catch (error) {
+    return res.status(503).json({ success: false, unavailable: true, error: error.message });
   }
 
   let country;
@@ -3816,6 +3828,20 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
     return res.status(503).json({ success: false, error: 'Le service de paiement ne peut pas confirmer ce pays actuellement. Réessayez dans quelques instants.' });
   }
   if (!country) return res.status(400).json({ success: false, error: 'Ce pays n’est pas actuellement pris en charge.' });
+
+  // Refuser avant toute collecte payante lorsqu'une conversion XAF sera nécessaire
+  // mais que le PIN de transaction AshTech n'est pas encore configuré.
+  if (!(countryCode === 'CM' && currency === 'XAF')) {
+    const transactionPin = String(process.env.ASHTECH_TRANSACTION_PIN || '').trim();
+    if (!/^\d{4}$/.test(transactionPin)) {
+      return res.status(503).json({
+        success: false,
+        unavailable: true,
+        error: 'Les recharges dans cette devise sont momentanément indisponibles. La conversion sécurisée vers XAF doit être configurée par l’administrateur avant tout paiement.',
+      });
+    }
+  }
+
   const ashtechSettings=await readAvailabilitySettings();
   const ashtechRule=ashtechSettings.payment_ashtech||{};
   if(ashtechRule.enabled===false||ashtechRule.blockedCountries?.includes(countryCode))return res.status(503).json({success:false,unavailable:true,error:'Ce paiement est temporairement indisponible dans votre pays.'});
