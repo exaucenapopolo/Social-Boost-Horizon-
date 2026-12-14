@@ -3530,18 +3530,6 @@ async function startAshtechXAFConversion(transRef, transData, providerData, remo
     return refreshAshtechConversionStatus(transRef, { ...transData, ...current }, current.ashtechConversionId);
   }
 
-  const transactionPin = String(process.env.ASHTECH_TRANSACTION_PIN || '').trim();
-  if (!/^\d{4}$/.test(transactionPin)) {
-    await setAshtechPendingUnlessFinal(transRef, {
-      status: 'CONVERSION_REQUIRED',
-      providerNetAmount: Number(netAmount),
-      providerCurrency: currency,
-      conversionFailureReason: 'Configurez ASHTECH_TRANSACTION_PIN dans Vercel avec le PIN à 4 chiffres défini dans le tableau de bord AshTech Pay. Aucun taux de change local ne sera appliqué.',
-      lastChecked: admin.firestore.FieldValue.serverTimestamp(),
-    });
-    return { status: 'CONVERSION_REQUIRED', credited: false };
-  }
-
   const conversionReference = String(current.ashtechConversionReference || (transRef.id + '-FX')).slice(0, 180);
   let shouldCreateConversion = false;
   let claimedData = null;
@@ -3595,6 +3583,20 @@ async function startAshtechXAFConversion(transRef, transData, providerData, remo
       );
     }
 
+    const transactionPin = String(process.env.ASHTECH_TRANSACTION_PIN || '').trim();
+    if (!/^\d{4}$/.test(transactionPin)) {
+      await setAshtechPendingUnlessFinal(transRef, {
+        status: 'CONVERSION_REQUIRED',
+        providerNetAmount: Number(netAmount),
+        providerCurrency: currency,
+        ashtechSourceWalletCurrency: walletRouting.fromWalletCurrency,
+        ashtechTargetWalletCurrency: walletRouting.toWalletCurrency,
+        conversionFailureReason: 'Configurez ASHTECH_TRANSACTION_PIN dans Vercel avec le PIN à 4 chiffres défini dans le tableau de bord AshTech Pay. Aucun taux de change local ne sera appliqué.',
+        lastChecked: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return { status: 'CONVERSION_REQUIRED', credited: false };
+    }
+
     await setAshtechPendingUnlessFinal(transRef, {
       status: 'CONVERSION_INITIATING',
       ashtechSourceWalletCurrency: walletRouting.fromWalletCurrency,
@@ -3644,6 +3646,7 @@ async function startAshtechXAFConversion(transRef, transData, providerData, remo
       status: 'CONVERTING',
       ashtechConversionId: conversionId,
       ashtechConversionReference: conversionReference,
+      ashtechConversionProviderReference: conversionData.reference || null,
       ashtechConversionStatus: String(conversionData.status || 'pending').toLowerCase(),
       ashtechSourceWalletCurrency: walletRouting.fromWalletCurrency,
       ashtechTargetWalletCurrency: walletRouting.toWalletCurrency,
@@ -4091,6 +4094,8 @@ app.post('/api/ashtechpay/status', checkAuth, async (req, res) => {
         reference,
         ussdCode: transData.ussdCode || null,
         providerMessage: transData.providerMessage || null,
+        message: transData.conversionFailureReason || transData.failureReason || null,
+        conversionFailureReason: transData.conversionFailureReason || null,
         flow: transData.flow || null,
         waveUrl: transData.waveUrl || null,
       });
@@ -4113,11 +4118,16 @@ app.post('/api/ashtechpay/status', checkAuth, async (req, res) => {
         reference,
       });
     }
+    const freshStatusDoc = await transRef.get();
+    const freshStatusData = freshStatusDoc.exists ? freshStatusDoc.data() || {} : {};
     return res.json({
       success: true,
       status: result.status,
       reference,
       providerStatus: providerData.status || null,
+      conversionFailureReason: freshStatusData.conversionFailureReason || null,
+      message: result.message || freshStatusData.conversionFailureReason || null,
+      conversionId: freshStatusData.ashtechConversionId || null,
       flow: transData.flow || null,
       waveUrl: transData.waveUrl || null,
     });
@@ -4145,6 +4155,9 @@ app.post('/api/ashtechpay/webhook', async (req, res) => {
 
       const transRef = db.collection('ashtechpayTransactions').doc(conversionDoc.id);
       const transData = conversionDoc.data() || {};
+      if (eventId && transData.lastWebhookEventId === eventId) {
+        return res.status(200).json({ received: true, duplicate: true });
+      }
       const idToCheck = String(transData.ashtechConversionId || conversionId || '').trim();
       if (!idToCheck) return res.status(503).json({ received: false, deferred: true });
 
@@ -4174,6 +4187,9 @@ app.post('/api/ashtechpay/webhook', async (req, res) => {
 
     const transRef = db.collection('ashtechpayTransactions').doc(transDoc.id);
     const transData = transDoc.data() || {};
+    if (eventId && transData.lastWebhookEventId === eventId) {
+      return res.status(200).json({ received: true, duplicate: true });
+    }
 
     if (event === 'payment.failed') {
       const finalStatus = await setAshtechFailedUnlessCredited(
