@@ -3366,9 +3366,9 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
 
 app.get('/api/_verify-ashtech-endpoints-2026-12-14-8f22', async (req, res) => {
   const docsPaths = [
-    '/docs/quickstart',
-    '/docs/authentication',
-    '/docs/direct-api/wallets-conversions',
+    '/docs/direct-api/mobile-money',
+    '/docs/direct-api/payment-flows',
+    '/docs/reference/transaction',
     '/docs/reference/countries',
   ];
   const docs = await Promise.all(docsPaths.map(async (path) => {
