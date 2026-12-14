@@ -3364,6 +3364,42 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
   };
 }
 
+app.get('/api/_verify-ashtech-endpoints-2026-12-14-8f22', async (req, res) => {
+  const targets = [
+    'https://ashtechpay.com/v1/countries',
+    'https://api.ashtechpay.com/v1/countries',
+    'https://ashtechpay.top/v1/countries',
+    'https://api.ashtechpay.top/v1/countries',
+    'https://ashtechpay.com/api/v1/countries',
+    'https://api.ashtechpay.com/api/v1/countries',
+  ];
+  const results = await Promise.all(targets.map(async (url) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      try { await response.body?.cancel(); } catch (_) {}
+      return {
+        requested: url,
+        status: response.status,
+        ok: response.ok,
+        finalUrl: response.url,
+        contentType: response.headers.get('content-type') || '',
+      };
+    } catch (error) {
+      return { requested: url, error: error.name === 'AbortError' ? 'TIMEOUT' : (error.cause?.code || error.message) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+  return res.json({ testedAt: new Date().toISOString(), results });
+});
+
 app.get('/api/ashtechpay/countries', checkAuth, async (req, res) => {
   try {
     const [countries,settings]=await Promise.all([getAshtechCountries(false,true),readAvailabilitySettings()]);
