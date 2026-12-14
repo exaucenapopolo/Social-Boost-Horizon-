@@ -3373,31 +3373,40 @@ app.get('/api/_verify-ashtech-endpoints-2026-12-14-8f22', async (req, res) => {
     'https://ashtechpay.com/api/v1/countries',
     'https://api.ashtechpay.com/api/v1/countries',
   ];
-  const results = await Promise.all(targets.map(async (url) => {
+  const results = [];
+  for (const url of targets) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const response = await fetch(url, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        redirect: 'follow',
-        signal: controller.signal,
-      });
+      const response = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' }, redirect: 'follow', signal: controller.signal });
       try { await response.body?.cancel(); } catch (_) {}
-      return {
-        requested: url,
-        status: response.status,
-        ok: response.ok,
-        finalUrl: response.url,
-        contentType: response.headers.get('content-type') || '',
-      };
+      results.push({ requested: url, status: response.status, ok: response.ok, finalUrl: response.url, contentType: response.headers.get('content-type') || '' });
     } catch (error) {
-      return { requested: url, error: error.name === 'AbortError' ? 'TIMEOUT' : (error.cause?.code || error.message) };
+      results.push({ requested: url, error: error.name === 'AbortError' ? 'TIMEOUT' : (error.cause?.code || error.message) });
     } finally {
       clearTimeout(timer);
     }
-  }));
-  return res.json({ testedAt: new Date().toISOString(), results });
+  }
+  const docsController = new AbortController();
+  const docsTimer = setTimeout(() => docsController.abort(), 10000);
+  let docs;
+  try {
+    const response = await fetch('https://doc.ashtechpay.com/docs/direct-api/overview', { headers: { Accept: 'text/html,application/xhtml+xml' }, redirect: 'follow', signal: docsController.signal });
+    const html = await response.text();
+    const flat = html.replace(/<script[\\s\\S]*?<\\/script>/gi, ' ').replace(/<style[\\s\\S]*?<\\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\\s+/g, ' ').slice(0, 250000);
+    const terms = ['base url', 'baseURL', 'ashtechpay.com', 'ashtechpay.top', '/v1/collect', 'convert', 'conversion', 'exchange', 'currency', 'balance', 'countries'];
+    const snippets = [];
+    for (const term of terms) {
+      const pos = flat.toLowerCase().indexOf(term.toLowerCase());
+      if (pos >= 0) snippets.push({ term, text: flat.slice(Math.max(0, pos - 250), Math.min(flat.length, pos + 900)) });
+    }
+    docs = { status: response.status, finalUrl: response.url, contentType: response.headers.get('content-type') || '', title: (html.match(/<title[^>]*>(.*?)<\\/title>/i) || [])[1] || '', length: html.length, snippets };
+  } catch (error) {
+    docs = { error: error.name === 'AbortError' ? 'TIMEOUT' : (error.cause?.code || error.message) };
+  } finally {
+    clearTimeout(docsTimer);
+  }
+  return res.json({ testedAt: new Date().toISOString(), results, docs });
 });
 
 app.get('/api/ashtechpay/countries', checkAuth, async (req, res) => {
