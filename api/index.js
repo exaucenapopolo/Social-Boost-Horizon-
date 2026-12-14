@@ -3002,7 +3002,7 @@ function sha256Short(str) {
  * Le solde SBH reste en XAF. Le montant net réellement confirmé
  * par AshTech est converti après déduction des frais du partenaire.
  * ───────────────────────────────────────────────────────────── */
-const ASHTECH_API_BASE_URL = String(process.env.ASHTECH_API_BASE_URL || 'https://ashtechpay.top').trim().replace(/\\/+$/, '');
+const ASHTECH_API_BASE_URL = String(process.env.ASHTECH_API_BASE_URL || 'https://ashtechpay.top').trim().replace(/\/+$/, '');
 const ASHTECH_MERCHANT_USER_ID = 'ASHTECH63564017';
 const ASHTECH_CURRENCY_TO_XAF = Object.freeze({ ...SBH_CURRENCY_RATES, CDF: 0.195 });
 const ASHTECH_COUNTRIES_CACHE_TTL_MS = 10 * 60 * 1000;
