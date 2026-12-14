@@ -364,23 +364,38 @@
           $('payButton').innerHTML = '<i class="fas fa-check"></i><span>Paiement confirmé</span>';
           return;
         }
-        if (status === 'FAILED') {
+        if (status === 'FAILED' || status === 'CONVERSION_FAILED') {
           icon.innerHTML = '<i class="fas fa-times"></i>';
           icon.style.background = 'rgba(251,113,133,.12)';
           icon.style.color = 'var(--red)';
-          title.textContent = 'Paiement non abouti';
-          $('stateMessage').textContent = message || 'La transaction a été refusée ou a expiré. Aucun crédit n’a été ajouté.';
+          title.textContent = status === 'CONVERSION_FAILED' ? 'Conversion non aboutie' : 'Paiement non abouti';
+          $('stateMessage').textContent = message || (status === 'CONVERSION_FAILED'
+            ? 'AshTech a annulé la conversion vers XAF. Aucun crédit n’a été ajouté au portefeuille Social Boost Horizon.'
+            : 'La transaction a été refusée ou a expiré. Aucun crédit n’a été ajouté.');
           $('payButton').disabled = false;
           $('payButton').innerHTML = '<i class="fas fa-rotate"></i><span>Réessayer</span>';
           return;
         }
-        icon.innerHTML = '<i class="fas fa-hourglass-half"></i>';
+
+        const converting = status === 'CONVERTING' || status === 'CONVERSION_INITIATING';
+        const conversionRequired = status === 'CONVERSION_REQUIRED';
+        icon.innerHTML = converting ? '<i class="fas fa-arrows-rotate"></i>' : '<i class="fas fa-hourglass-half"></i>';
         icon.style.background = 'rgba(245,166,35,.12)';
         icon.style.color = 'var(--gold)';
-        title.textContent = status === 'OTP_REQUIRED' ? 'Validation supplémentaire requise' : 'Paiement en cours';
-        $('stateMessage').textContent = message || 'Validez la demande sur votre téléphone. Votre solde sera actualisé après confirmation.';
+        title.textContent = status === 'OTP_REQUIRED'
+          ? 'Validation supplémentaire requise'
+          : (converting ? 'Conversion en cours' : (conversionRequired ? 'Configuration requise' : 'Paiement en cours'));
+        $('stateMessage').textContent = message || (converting
+          ? 'Votre paiement a été confirmé. AshTech convertit maintenant les fonds vers le portefeuille XAF. Votre solde sera crédité après confirmation.'
+          : (conversionRequired
+            ? 'Le paiement est reçu, mais la conversion vers XAF doit être configurée. Aucun crédit n’a encore été ajouté.'
+            : 'Validez la demande sur votre téléphone. Votre solde sera actualisé après confirmation.'));
         $('payButton').disabled = true;
-        $('payButton').innerHTML = '<span class="loader"></span><span>Traitement en cours</span>';
+        $('payButton').innerHTML = converting
+          ? '<span class="loader"></span><span>Conversion en cours</span>'
+          : (conversionRequired
+            ? '<span class="loader"></span><span>Conversion à configurer</span>'
+            : '<span class="loader"></span><span>Traitement en cours</span>');
 
         if (status === 'OTP_REQUIRED') {
           $('otpPanel').classList.add('show');
@@ -394,6 +409,8 @@
             $('ussdCodeBox').style.display = 'none';
             $('ussdCodeBox').textContent = '';
           }
+        } else if (status !== 'CONVERSION_REQUIRED') {
+          $('checkAgainButton').style.display = 'block';
         } else {
           $('checkAgainButton').style.display = 'block';
         }
@@ -428,6 +445,17 @@
           } else if (data.status === 'OTP_REQUIRED') {
             stopPolling();
             showState('OTP_REQUIRED', data.providerMessage || 'Un code de validation est requis.', { ussdCode: data.ussdCode });
+          } else if (data.status === 'CONVERSION_REQUIRED') {
+            stopPolling();
+            showState('CONVERSION_REQUIRED', data.message || data.conversionFailureReason || 'La conversion vers XAF doit être configurée avant de créditer votre portefeuille.');
+          } else if (data.status === 'CONVERSION_FAILED') {
+            stopPolling();
+            showState('CONVERSION_FAILED', data.message || data.conversionFailureReason || 'La conversion vers XAF a été annulée par AshTech Pay.');
+          } else if (data.status === 'CONVERTING' || data.status === 'CONVERSION_INITIATING') {
+            showState(data.status, 'Votre paiement est confirmé. AshTech convertit actuellement les fonds vers XAF. Le portefeuille sera crédité lorsque la conversion sera confirmée.', {
+              flow: data.flow,
+              waveUrl: data.waveUrl
+            });
           } else {
             showState('PENDING', 'La demande est toujours en cours chez l’opérateur. Validez-la sur votre téléphone.', {
               flow: data.flow,
