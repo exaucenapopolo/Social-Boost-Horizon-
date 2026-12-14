@@ -9,7 +9,7 @@ Force redeploy: commit pour Vercel - mise à jour PWA 2025-12-18
 
 ## Paiement Afrique & cryptomonnaie
 
-Le module conserve les variables serveur existantes `ASTECH_API` et `ASHTECH_WEBHOOK_SECRET`. La racine API par défaut est `https://ashtechpay.com`, à la suite de l'annonce officielle de changement de domaine. La variable facultative `ASHTECH_API_BASE_URL` permet de définir une autre racine API communiquée par le prestataire.
+Le portail de compte marchand AshTech Pay a annoncé sa migration vers `https://ashtechpay.com`. En revanche, le SDK public Direct API v1 disponible documente toujours `https://ashtechpay.top` comme base des endpoints `/v1/countries`, `/v1/collect` et `/v1/transaction`. Le module conserve donc cette base API documentée, ainsi que les variables serveur existantes `ASTECH_API` et `ASHTECH_WEBHOOK_SECRET`. La variable facultative `ASHTECH_API_BASE_URL` ne doit être remplacée qu'avec la nouvelle base API confirmée par le fournisseur.
 
 Le catalogue des pays est mis en cache dans Firestore (`platformSettings/ashtechCountries`). Le checkout réutilise le catalogue frais ou le cache vérifié en cas d'indisponibilité temporaire du endpoint `/v1/countries`; le endpoint `/v1/collect` du prestataire reste l'autorité finale pour confirmer le pays, la devise et l'opérateur.
 
