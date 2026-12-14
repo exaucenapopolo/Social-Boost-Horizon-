@@ -3393,14 +3393,14 @@ app.get('/api/_verify-ashtech-endpoints-2026-12-14-8f22', async (req, res) => {
   try {
     const response = await fetch('https://doc.ashtechpay.com/docs/direct-api/overview', { headers: { Accept: 'text/html,application/xhtml+xml' }, redirect: 'follow', signal: docsController.signal });
     const html = await response.text();
-    const flat = html.replace(/<script[\\s\\S]*?<\\/script>/gi, ' ').replace(/<style[\\s\\S]*?<\\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\\s+/g, ' ').slice(0, 250000);
+    const flat = html;
     const terms = ['base url', 'baseURL', 'ashtechpay.com', 'ashtechpay.top', '/v1/collect', 'convert', 'conversion', 'exchange', 'currency', 'balance', 'countries'];
     const snippets = [];
     for (const term of terms) {
       const pos = flat.toLowerCase().indexOf(term.toLowerCase());
       if (pos >= 0) snippets.push({ term, text: flat.slice(Math.max(0, pos - 250), Math.min(flat.length, pos + 900)) });
     }
-    docs = { status: response.status, finalUrl: response.url, contentType: response.headers.get('content-type') || '', title: (html.match(/<title[^>]*>(.*?)<\\/title>/i) || [])[1] || '', length: html.length, snippets };
+    docs = { status: response.status, finalUrl: response.url, contentType: response.headers.get('content-type') || '', length: html.length, snippets };
   } catch (error) {
     docs = { error: error.name === 'AbortError' ? 'TIMEOUT' : (error.cause?.code || error.message) };
   } finally {
