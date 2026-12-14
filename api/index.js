@@ -3002,7 +3002,12 @@ function sha256Short(str) {
  * Le solde SBH reste en XAF. Le montant net réellement confirmé
  * par AshTech est converti après déduction des frais du partenaire.
  * ───────────────────────────────────────────────────────────── */
-const ASHTECH_API_BASE_URL = String(process.env.ASHTECH_API_BASE_URL || 'https://ashtechpay.top').trim().replace(/\/+$/, '');
+const configuredAshtechApiBaseUrl = String(process.env.ASHTECH_API_BASE_URL || '').trim();
+const ASHTECH_API_BASE_URL = (configuredAshtechApiBaseUrl || 'https://ashtechpay.com')
+  // L'ancien domaine officiel a été remplacé. Migrer aussi une éventuelle
+  // variable Vercel encore configurée sur ashtechpay.top.
+  .replace(/^https?:\/\/(?:www\.)?ashtechpay\.top(?=\/|$)/i, 'https://ashtechpay.com')
+  .replace(/\/+$/, '');
 const ASHTECH_MERCHANT_USER_ID = 'ASHTECH63564017';
 const ASHTECH_CURRENCY_TO_XAF = Object.freeze({ ...SBH_CURRENCY_RATES, CDF: 0.195 });
 const ASHTECH_COUNTRIES_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -3405,8 +3410,11 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
 
   let country;
   try {
-    // Ne pas démarrer de paiement depuis un catalogue de secours ou périmé.
-    const countries = await getAshtechCountries(true, false);
+    // Réutiliser un catalogue récent, puis le cache vérifié ou le catalogue
+    // de secours si le endpoint /countries est momentanément indisponible.
+    // Le endpoint /v1/collect reste l'autorité finale pour valider le pays,
+    // la devise et l'opérateur avant d'accepter la transaction.
+    const countries = await getAshtechCountries(false, true);
     country = countries.find(row => row.code === countryCode);
   } catch (error) {
     return res.status(503).json({ success: false, error: 'Le service de paiement ne peut pas confirmer ce pays actuellement. Réessayez dans quelques instants.' });
