@@ -9180,31 +9180,84 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
 });
 
 adminRouter.post('/finance/recharge-claims/:claimId/email', async (req, res) => {
-  const claimId=String(req.params.claimId||'').trim(),amountXAF=normalizeXafAmount(req.body?.amountXAF);
-  if(!isValidRechargeClaimDocumentId(claimId))return res.status(400).json({success:false,error:'Identifiant de réclamation invalide.'});
-  if(!Number.isFinite(amountXAF)||amountXAF<=0||amountXAF>100000000)return res.status(400).json({success:false,error:'Saisissez le montant exact de la recharge en FCFA.'});
-  const claimRef=db.collection('ashtechpayRechargeClaims').doc(claimId),adminActor=req.adminActor||{uid:'admin-console',email:'administration'};
-  try{
-    const result=await db.runTransaction(async transaction=>{
-      const claimDoc=await transaction.get(claimRef);if(!claimDoc.exists){const e=new Error('Réclamation introuvable.');e.statusCode=404;throw e;}
-      const claim=claimDoc.data()||{},status=String(claim.status||claim.decision||'pending').trim().toLowerCase();
-      if(['rejected','declined','denied','refused'].includes(status)){const e=new Error('Cette réclamation a déjà été refusée.');e.statusCode=409;throw e;}
-      const userId=String(claim.userId||claim.uid||claim.customerId||claim.user_id||claim.userID||claim.customerUid||claim.clientId||'').trim();
-      if(!userId){const e=new Error('Le compte client associé à cette réclamation est introuvable.');e.statusCode=409;throw e;}
-      const userDoc=await transaction.get(db.collection('users').doc(userId));if(!userDoc.exists){const e=new Error('Le compte client associé à cette réclamation est introuvable.');e.statusCode=404;throw e;}
-      const user=userDoc.data()||{},reference=String(claim.transactionReference||claim.reference||claim.paymentReference||claim.transactionId||claim.ashtechTransactionId||'').trim(),emailAddress=String(claim.userEmail||claim.email||user.email||'').trim();
-      if(!reference||!emailAddress){const e=new Error(!reference?'La référence de paiement est absente.':'Aucune adresse e-mail n’est enregistrée pour ce client.');e.statusCode=409;throw e;}
-      const alreadyApproved=['approved','accepted','credited','validated','success','confirmed','processed','completed','done','treated'].includes(status);
-      if(!alreadyApproved)transaction.update(claimRef,{status:'approved',acceptedAmountXAF:amountXAF,adminNote:claim.adminNote||'Crédit confirmé par l’administration hors de cette action.',externalCreditConfirmed:true,creditHandling:'external_admin_confirmation',processedAt:admin.firestore.FieldValue.serverTimestamp(),processedByUid:adminActor.uid,processedByEmail:String(adminActor.email||'').toLowerCase(),updatedAt:admin.firestore.FieldValue.serverTimestamp()});
-      const balance=readStoredXafBalance(user.balance);
-      return {email:emailAddress,username:user.displayName||user.username||user.name||claim.userName||'Client',reference,amountXAF,originalAmount:Number(claim.requestedAmount||0),currency:String(claim.requestedCurrency||claim.currency||'XAF').toUpperCase(),newBalance:balance.valid?balance.value:null,externallyConfirmed:!alreadyApproved};
-    });
-    const mail=await sendRechargeEmail({email:result.email,username:result.username,amountXAF:result.amountXAF,originalAmount:result.originalAmount,currency:result.currency,newBalance:result.newBalance,method:'AshTech Pay',transactionId:result.reference}).catch(error=>({success:false,error:error.message||'Échec de l’envoi du courriel.'}));
-    const emailSent=Boolean(mail&&mail.success),emailError=emailSent?null:String(mail&&mail.error||'Le service e-mail n’a pas confirmé l’envoi.');
-    await claimRef.set({customerEmailSubject:'Recharge confirmée — '+result.amountXAF.toLocaleString('fr-FR',{maximumFractionDigits:8})+' FCFA crédités',customerMessage:'E-mail standard de confirmation de recharge.',customerEmailStatus:emailSent?'sent':'failed',customerEmailId:mail&&mail.id||null,customerEmailError:emailError,customerEmailSentAt:emailSent?admin.firestore.FieldValue.serverTimestamp():null,updatedAt:admin.firestore.FieldValue.serverTimestamp()},{merge:true}).catch(e=>console.warn('[Admin finance] État du courriel non enregistré:',e.message));
-    if(!emailSent)return res.status(502).json({success:false,externallyConfirmed:result.externallyConfirmed,error:emailError});
-    res.set('Cache-Control','no-store, private');return res.json({success:true,emailSent:true,externallyConfirmed:result.externallyConfirmed,status:'approved',userEmail:result.email});
-  }catch(error){console.error('[Admin finance] E-mail de confirmation réclamation '+claimId+':',error.stack||error.message);return res.status(error.statusCode||500).json({success:false,error:String(error.message||'Échec de l’envoi du message.').slice(0,450)});}
+  const claimId = String(req.params.claimId || '').trim();
+  const amountParsed = readStoredXafBalance(req.body?.amountXAF);
+  const amountFromRequest = amountParsed.valid ? amountParsed.value : NaN;
+  if (!isValidRechargeClaimDocumentId(claimId)) return res.status(400).json({success:false,error:'Identifiant de réclamation invalide.'});
+  const claimRef = db.collection('ashtechpayRechargeClaims').doc(claimId);
+  const adminActor = req.adminActor || {uid:'admin-console',email:'administration'};
+  try {
+    const claimDoc = await claimRef.get();
+    if (!claimDoc.exists) return res.status(404).json({success:false,error:'Réclamation introuvable.'});
+    const claim = claimDoc.data() || {};
+    const claimStatus = String(claim.status || claim.decision || 'pending').trim().toLowerCase();
+    if (['rejected','declined','denied','refused'].includes(claimStatus)) {
+      return res.status(409).json({success:false,error:'Cette réclamation a déjà été refusée.'});
+    }
+    const userId = String(claim.userId || claim.uid || claim.customerId || claim.user_id || claim.userID || claim.customerUid || claim.clientId || '').trim();
+    if (!userId) return res.status(409).json({success:false,error:'Identifiant du compte client manquant dans cette réclamation.'});
+    const userDoc = await db.collection('users').doc(userId).get();
+    if (!userDoc.exists) return res.status(404).json({success:false,error:'Le compte client associé à cette réclamation est introuvable.'});
+    const userData = userDoc.data() || {};
+    const recipient = String(claim.userEmail || claim.email || userData.email || '').trim();
+    if (!recipient) return res.status(409).json({success:false,error:'Aucune adresse e-mail n’est enregistrée pour ce client.'});
+    const amountXAF = Number.isFinite(amountFromRequest) && amountFromRequest > 0
+      ? amountFromRequest
+      : Number(claim.acceptedAmountXAF ?? claim.creditedAmountXAF ?? claim.requestedAmount ?? claim.amount ?? 0);
+    if (!Number.isFinite(amountXAF) || amountXAF <= 0 || amountXAF > 100000000) {
+      return res.status(400).json({success:false,error:'Indiquez le montant réellement crédité en FCFA (entier ou décimal).'});
+    }
+    const storedBalance = readStoredXafBalance(userData.balance);
+    const reference = String(claim.transactionReference || claim.reference || claim.paymentReference || claim.transactionId || claim.ashtechTransactionId || '').trim();
+    const username = userData.displayName || userData.username || userData.name || claim.userName || claim.customerName || recipient.split('@')[0] || 'Client';
+    const originalAmount = Number(claim.requestedAmount ?? claim.amount ?? amountXAF);
+    const currency = String(claim.requestedCurrency || claim.currency || 'XAF').toUpperCase();
+
+    // Reuse the exact standard recharge-confirmation template; do not change users.balance here.
+    const emailResult = await sendRechargeEmail({
+      email:recipient, username, amountXAF,
+      originalAmount:Number.isFinite(originalAmount) ? originalAmount : amountXAF,
+      currency, newBalance:storedBalance.valid ? storedBalance.value : null,
+      method:'AshTech Pay', transactionId:reference
+    }).catch(error => ({success:false,error:error.message || 'Échec de l’envoi du courriel de recharge.'}));
+
+    if (!emailResult || !emailResult.success) {
+      const message = String(emailResult && emailResult.error || 'Le service e-mail n’a pas confirmé l’envoi.');
+      await claimRef.set({
+        customerEmailStatus:'failed', customerEmailError:message,
+        updatedAt:admin.firestore.FieldValue.serverTimestamp()
+      }, {merge:true}).catch(saveError => console.warn('[Admin finance] État e-mail non enregistré:',saveError.message));
+      return res.status(502).json({success:false,error:message});
+    }
+
+    const alreadyApproved = ['approved','accepted','credited','validated','success','confirmed','processed','completed','treated','resolved','done','closed'].includes(claimStatus);
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    await claimRef.set({
+      ...(alreadyApproved ? {} : {
+        status:'approved',
+        acceptedAmountXAF:amountXAF,
+        externalCreditConfirmed:true,
+        creditHandling:'manual_external_confirmation',
+        adminNote:claim.adminNote || 'Crédit confirmé par l’administration en dehors de cette action.',
+        processedAt:now,
+        processedByUid:adminActor.uid,
+        processedByEmail:String(adminActor.email || '').toLowerCase()
+      }),
+      customerEmailSubject:'Recharge confirmée — ' + amountXAF.toLocaleString('fr-FR',{maximumFractionDigits:8}) + ' FCFA crédités',
+      customerMessage:'E-mail standard de confirmation de recharge.',
+      customerEmailStatus:'sent',
+      customerEmailId:emailResult.id || null,
+      customerEmailError:null,
+      customerEmailSentAt:now,
+      updatedAt:now
+    }, {merge:true});
+
+    res.set('Cache-Control','no-store, private');
+    return res.json({success:true,emailSent:true,status:'approved',balanceChanged:false,userEmail:recipient});
+  } catch (error) {
+    console.error('[Admin finance] Confirmation de recharge par e-mail ' + claimId + ':', error.stack || error.message);
+    return res.status(error.statusCode || 500).json({success:false,error:String(error.message || 'Échec de l’envoi de la confirmation.').slice(0,450)});
+  }
 });
 
 // Compteurs des éléments créés depuis la dernière consultation de chaque section admin.
