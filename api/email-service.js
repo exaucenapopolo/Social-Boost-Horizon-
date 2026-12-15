@@ -21,7 +21,7 @@ const PARTNER_TRIXHUB_URL  = 'https://www.trixhub.store/?ref=EXA0001HJB';
 const PARTNER_PATAYAM_URL  = 'https://www.pata-yam.site/';
 
 function fmt(n) {
-  return Number(n || 0).toLocaleString('fr-FR');
+  return Number(n || 0).toLocaleString('fr-FR', {maximumFractionDigits:8});
 }
 
 // ─── Composants HTML réutilisables ───
