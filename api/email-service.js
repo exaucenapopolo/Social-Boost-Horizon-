@@ -267,48 +267,27 @@ async function sendWelcomeEmail({ email, username, country }) {
 // 2. RECHARGE CONFIRMÉE
 // ═══════════════════════════════════════════════════════════════
 async function sendRechargeEmail({ email, username, amountXAF, originalAmount, currency, newBalance, method, transactionId }) {
-  if (!resend) return;
-
-  const displayOriginal = (currency && currency !== 'XAF' && originalAmount)
-    ? `<br><span style="color:#666e7d;font-size:11px;">(équivalent à ${fmt(originalAmount)} ${currency})</span>`
-    : '';
-
-  const content = `
+  if(!resend)return {success:false,error:'RESEND_API_KEY non définie.'};
+  const displayOriginal=(currency&&currency!=='XAF'&&originalAmount)?`<br><span style="color:#666e7d;font-size:11px;">(équivalent à ${fmt(originalAmount)} ${currency})</span>`:'';
+  const balanceRow=newBalance===null||newBalance===undefined||!Number.isFinite(Number(newBalance))?infoRow('Nouveau solde disponible','Consultez votre portefeuille','#2e7d54'):infoRow('Nouveau solde disponible',`${fmt(newBalance)} FCFA`,'#2e7d54');
+  const content=`
     <div style="font-size:20px;color:#e8eaf0;font-weight:700;margin:0 0 8px;font-family:Arial,sans-serif;">Recharge confirmée</div>
     <div style="color:#8b93a7;font-size:13px;margin-bottom:26px;font-family:Arial,sans-serif;">Votre crédit a été ajouté à votre compte.</div>
-
-    ${paragraph(`Bonjour ${username || email},`)}
+    ${paragraph(`Bonjour ${username||email},`)}
     ${paragraph(`Nous vous confirmons la bonne réception de votre paiement. Le montant indiqué ci-dessous a été crédité sur votre solde Social Boost Horizon.`)}
-
     <div style="background:#0f131c;border:1px solid #1e2430;border-radius:6px;padding:30px;text-align:center;margin:22px 0;">
       <div style="color:#666e7d;font-size:11px;letter-spacing:2px;text-transform:uppercase;margin-bottom:10px;font-family:Arial,sans-serif;">Montant crédité</div>
-      <div style="color:#C9A961;font-size:34px;font-weight:700;font-family:Arial,sans-serif;">+ ${fmt(amountXAF)} FCFA</div>
-      ${displayOriginal}
+      <div style="color:#C9A961;font-size:34px;font-weight:700;font-family:Arial,sans-serif;">+ ${fmt(amountXAF)} FCFA</div>${displayOriginal}
     </div>
-
-    ${infoTable(
-      infoRow('Titulaire du compte', username || email) +
-      infoRow('Méthode de paiement', method || 'Mobile Money') +
-      infoRow('Référence de transaction', transactionId ? `<code style="font-size:11px;color:#C9A961;">${transactionId}</code>` : '—') +
-      infoRow('Nouveau solde disponible', `${fmt(newBalance)} FCFA`, '#2e7d54') +
-      infoRow('Date et heure', new Date().toLocaleString('fr-FR', { timeZone: 'Africa/Douala', dateStyle: 'long', timeStyle: 'short' }))
-    )}
-
+    ${infoTable(infoRow('Titulaire du compte',username||email)+infoRow('Méthode de paiement',method||'Mobile Money')+infoRow('Référence de transaction',transactionId?`<code style="font-size:11px;color:#C9A961;">${escapeHtml(transactionId)}</code>`:'—')+balanceRow+infoRow('Date et heure',new Date().toLocaleString('fr-FR',{timeZone:'Africa/Douala',dateStyle:'long',timeStyle:'short'})))}
     ${paragraph(`Votre solde est immédiatement disponible. Vous pouvez dès à présent passer vos commandes sur l'ensemble de notre catalogue.`)}
-
-    ${ctaButton('Passer une commande', `${SITE_URL}/commander.html`)}
+    ${ctaButton('Passer une commande',`${SITE_URL}/commander.html`)}
   `;
-
-  try {
-    await resend.emails.send({
-      from: FROM, to: email, reply_to: REPLY_TO,
-      subject: `Recharge confirmée — ${fmt(amountXAF)} FCFA crédités`,
-      html: userTemplate('Recharge confirmée', `Votre solde a été crédité de ${fmt(amountXAF)} FCFA.`, content)
-    });
-    console.log(`Email recharge envoyé à ${email}`);
-  } catch (err) {
-    console.error('Erreur email recharge :', err.message);
-  }
+  try{
+    const result=await resend.emails.send({from:FROM,to:email,reply_to:REPLY_TO,subject:`Recharge confirmée — ${fmt(amountXAF)} FCFA crédités`,html:userTemplate('Recharge confirmée',`Votre solde a été crédité de ${fmt(amountXAF)} FCFA.`,content)});
+    if(result&&result.error)return {success:false,error:result.error.message||'Resend a refusé le message.'};
+    console.log(`Email recharge envoyé à ${email}`);return {success:true,id:(result&&result.data&&result.data.id)||(result&&result.id)||null};
+  }catch(err){console.error('Erreur email recharge :',err.message);return {success:false,error:err.message||'Échec de l’envoi du courriel.'};}
 }
 
 // ═══════════════════════════════════════════════════════════════
