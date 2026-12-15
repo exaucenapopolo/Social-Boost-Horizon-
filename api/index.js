@@ -4101,27 +4101,35 @@ app.get('/api/ashtechpay/claims', checkAuth, async (req, res) => {
   try {
     const collection = db.collection('ashtechpayRechargeClaims');
     const uid = String(req.user.uid || '').trim();
+    // Les anciennes versions utilisaient plusieurs noms de champ pour le propriétaire.
     const snapshots = await Promise.all([
       collection.where('userId', '==', uid).limit(100).get(),
       collection.where('uid', '==', uid).limit(100).get(),
       collection.where('customerId', '==', uid).limit(100).get(),
+      collection.where('user_id', '==', uid).limit(100).get(),
+      collection.where('userID', '==', uid).limit(100).get(),
+      collection.where('customerUid', '==', uid).limit(100).get(),
+      collection.where('clientId', '==', uid).limit(100).get(),
     ]);
     const docs = new Map();
     snapshots.forEach(snapshot => snapshot.docs.forEach(doc => docs.set(doc.id, doc)));
     const claims = [...docs.values()].map(doc => {
       const data = doc.data() || {};
-      const rawStatus = String(data.status || data.decision || 'pending').trim().toLowerCase();
-      const status = ['accepted', 'credited'].includes(rawStatus) ? 'approved'
-        : ['declined', 'denied'].includes(rawStatus) ? 'rejected' : rawStatus || 'pending';
+      const rawStatus = String(data.status || data.decision || data.decisionStatus || 'pending').trim().toLowerCase();
+      const status = ['accepted', 'credited', 'validated', 'success', 'confirmed'].includes(rawStatus) ? 'approved'
+        : ['declined', 'denied', 'refused'].includes(rawStatus) ? 'rejected' : rawStatus || 'pending';
+      const createdAt = data.createdAt || data.created_at || data.submittedAt || data.submitted_at || data.timestamp || data.date;
       return {
         id: doc.id,
         transactionReference: data.transactionReference || data.reference || data.paymentReference || data.transactionId || data.ashtechTransactionId || '',
-        status, adminNote: data.adminNote || data.decisionNote || data.reason || '',
+        status,
+        adminNote: data.adminNote || data.decisionNote || data.reason || '',
         customerEmailSubject: data.customerEmailSubject || '',
         customerMessage: data.customerMessage || data.emailBody || '',
         customerEmailStatus: data.customerEmailStatus || data.emailStatus || '',
+        customerEmailError: data.customerEmailError || '',
         acceptedAmountXAF: data.acceptedAmountXAF == null ? (data.creditedAmountXAF == null ? null : Number(data.creditedAmountXAF)) : Number(data.acceptedAmountXAF),
-        createdAt: financeTimestampIso(data.createdAt || data.created_at || data.submittedAt || data.submitted_at || data.timestamp || data.date),
+        createdAt: financeTimestampIso(createdAt),
         processedAt: financeTimestampIso(data.processedAt || data.updatedAt || data.decidedAt),
       };
     }).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -4871,6 +4879,7 @@ function checkAdminPassword(req, res, next) {
   if (!match || !verifyAdminSession(match[1])) {
     return res.status(401).json({ success: false, error: 'Session administrateur absente ou expirée.' });
   }
+  req.adminActor = { uid: 'admin-console', email: 'administration' };
   next();
 }
 
@@ -8935,7 +8944,7 @@ adminRouter.get('/finance/recharge-claims', async (req, res) => {
     const rawClaims = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() || {} }));
     const missingProfileIds = [...new Set(rawClaims
       .filter(({ data }) => !(data.userName || data.customerName || data.name || data.username) || !(data.userEmail || data.email))
-      .map(({ data }) => String(data.userId || data.uid || data.customerId || '').trim())
+      .map(({ data }) => String(data.userId || data.uid || data.customerId || data.user_id || data.userID || data.customerUid || data.clientId || '').trim())
       .filter(Boolean))].slice(0, 300);
     const profiles = new Map();
     await Promise.all(missingProfileIds.map(async userId => {
@@ -8956,7 +8965,7 @@ adminRouter.get('/finance/recharge-claims', async (req, res) => {
       return 0;
     };
     const claims = rawClaims.map(({ id, data }) => {
-      const userId = String(data.userId || data.uid || data.customerId || '').trim() || null;
+      const userId = String(data.userId || data.uid || data.customerId || data.user_id || data.userID || data.customerUid || data.clientId || '').trim() || null;
       const profile = userId ? profiles.get(userId) || {} : {};
       const reference = data.transactionReference || data.reference || data.paymentReference || data.transactionId || data.ashtechTransactionId || '';
       const rawStatus = String(data.status || data.decision || 'pending').trim().toLowerCase();
@@ -9016,6 +9025,7 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
   if (sendEmail && (!emailSubject || !customerEmailBody)) return res.status(400).json({ success: false, error: 'Renseignez l’objet et le contenu du message avant l’envoi.' });
 
   const claimRef = db.collection('ashtechpayRechargeClaims').doc(claimId);
+  const adminActor = req.adminActor || { uid: 'admin-console', email: 'administration' };
   let auditCredit = null;
   try {
     const result = await db.runTransaction(async transaction => {
@@ -9023,7 +9033,7 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
       if (!claimDoc.exists) { const error = new Error('Réclamation introuvable. Actualisez la liste puis réessayez.'); error.statusCode = 404; throw error; }
       const claim = claimDoc.data() || {};
       const existingStatus = String(claim.status || claim.decision || 'pending').trim().toLowerCase();
-      if (['approved', 'accepted', 'credited', 'rejected', 'declined', 'denied'].includes(existingStatus)) {
+      if (['approved', 'accepted', 'credited', 'validated', 'success', 'confirmed', 'rejected', 'declined', 'denied', 'refused'].includes(existingStatus)) {
         return {
           alreadyProcessed: true, status: existingStatus,
           acceptedAmountXAF: Number(claim.acceptedAmountXAF || claim.creditedAmountXAF || 0),
@@ -9039,8 +9049,8 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
         const now = admin.firestore.FieldValue.serverTimestamp();
         transaction.update(claimRef, {
           status: 'rejected', adminNote,
-          processedAt: now, processedByUid: req.user.uid,
-          processedByEmail: String(req.user.email || '').toLowerCase(),
+          processedAt: now, processedByUid: adminActor.uid,
+          processedByEmail: String(adminActor.email || '').toLowerCase(),
           updatedAt: now,
         });
         return { alreadyProcessed: false, status: 'rejected', credited: false, userId, userEmail, reference };
@@ -9111,21 +9121,21 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
       }
       transaction.set(creditMarkerRef, {
         claimId, userId, reference, amountXAF, balanceBefore, balanceAfter,
-        actorUid: req.user.uid, actorEmail: String(req.user.email || '').toLowerCase(),
+        actorUid: adminActor.uid, actorEmail: String(adminActor.email || '').toLowerCase(),
         createdAt: now,
       });
       transaction.update(claimRef, {
         status: 'approved', acceptedAmountXAF: amountXAF, balanceBefore, balanceAfter,
         adminNote: adminNote || claim.adminNote || '',
-        processedAt: now, processedByUid: req.user.uid,
-        processedByEmail: String(req.user.email || '').toLowerCase(),
+        processedAt: now, processedByUid: adminActor.uid,
+        processedByEmail: String(adminActor.email || '').toLowerCase(),
         updatedAt: now,
       });
       transaction.set(logRef, {
         type: 'deposit_credit', category: 'recharge', action: 'Recharge créditée après réclamation',
         userId, amountXAF, provider: 'AshTech Pay', transactionId: reference, status: 'CONFIRMED',
         balanceBefore, balanceAfter, source: 'ashtechpay-support-claim', supportClaimId: claimId,
-        actorUid: req.user.uid, actorEmail: String(req.user.email || '').toLowerCase(), createdAt: now,
+        actorUid: adminActor.uid, actorEmail: String(adminActor.email || '').toLowerCase(), createdAt: now,
       }, { merge: true });
       auditCredit = { userId, reference, balanceBefore, balanceAfter };
       return {
