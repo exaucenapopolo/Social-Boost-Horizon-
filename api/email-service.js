@@ -9,6 +9,7 @@ const resend   = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_
 const FROM     = 'Social Boost Horizon <support@socialboosthorizon.com>';
 const REPLY_TO = 'support@socialboosthorizon.com';
 const ADMIN_EMAIL = 'socialboosthorizon984@gmail.com';
+const PAYMENT_CLAIM_ADMIN_EMAIL = 'exaucenapopolo2@gmail.com';
 const SITE_URL    = 'https://socialboosthorizon.com';
 
 // ─── Identité visuelle ───
@@ -668,6 +669,87 @@ async function sendAdminUserMessages({ recipients, subject, bodyText, ctaLabel, 
   return { sent, failed: failures.length, failures };
 }
 
+
+// ═══════════════════════════════════════════════════════════════
+// RÉCLAMATIONS DE PAIEMENT ASHTECH PAY
+// ═══════════════════════════════════════════════════════════════
+async function sendRechargeClaimAdminAlert({ userName, userEmail, reference, amount, currency, country, providerStatus, screenshots }) {
+  if (!resend) return { success: false, error: 'RESEND_API_KEY non définie.' };
+  const proofLinks = (Array.isArray(screenshots) ? screenshots : [])
+    .filter(url => typeof url === 'string' && /^https:\/\/res\.cloudinary\.com\//i.test(url))
+    .slice(0, 2)
+    .map((url, index) => '<a href="' + escapeHtml(url) + '" style="display:inline-block;margin:6px 8px 0 0;color:#4DA6FF;text-decoration:none;font-weight:700;">Ouvrir la preuve ' + (index + 1) + '</a>')
+    .join('');
+  const details = infoTable([
+    infoRow('Client', escapeHtml(userName || 'Client')),
+    infoRow('Adresse e-mail', escapeHtml(userEmail || 'Non renseignée')),
+    infoRow('Référence AshTech', escapeHtml(reference || '—')),
+    infoRow('Montant déclaré', escapeHtml(fmt(amount)) + ' ' + escapeHtml(currency || '')),
+    infoRow('Pays', escapeHtml(country || '—')),
+    infoRow('Statut fournisseur', escapeHtml(providerStatus || '—')),
+  ]);
+  const content =
+    '<div style="font-size:21px;color:#e8eaf0;font-weight:700;margin:0 0 10px;font-family:Arial,sans-serif;">Nouvelle réclamation de paiement</div>' +
+    '<p style="color:#c3c9d6;font-size:14px;line-height:1.8;margin:0 0 22px;font-family:Arial,sans-serif;">Un client vient de transmettre une réclamation concernant une recharge AshTech Pay non créditée. Connectez-vous à votre espace administrateur pour examiner les preuves et traiter la demande.</p>' +
+    details +
+    '<div style="margin-top:18px;color:#8b93a7;font-size:13px;font-family:Arial,sans-serif;">Preuves de paiement</div>' +
+    '<div style="margin-top:4px;">' + (proofLinks || '<span style="color:#8b93a7;">Aucune preuve disponible.</span>') + '</div>' +
+    ctaButton('Ouvrir les réclamations', SITE_URL + '/mc.html');
+  try {
+    const result = await resend.emails.send({
+      from: FROM, to: PAYMENT_CLAIM_ADMIN_EMAIL, reply_to: REPLY_TO,
+      subject: 'Nouvelle réclamation AshTech Pay — ' + String(userName || 'Client').slice(0, 80),
+      html: adminTemplate('Nouvelle réclamation de paiement', 'Une nouvelle preuve de paiement attend votre examen.', content),
+    });
+    if (result && result.error) return { success: false, error: result.error.message || 'Resend a refusé la notification.' };
+    return { success: true, id: (result && result.data && result.data.id) || (result && result.id) || null };
+  } catch (error) {
+    console.error('[Email réclamation] Notification administrateur:', error.message);
+    return { success: false, error: error.message || 'Échec de la notification administrateur.' };
+  }
+}
+
+async function sendRechargeClaimDecisionEmail({ email, decision, subject, bodyText, adminNote, amountXAF, newBalance, reference }) {
+  if (!resend) return { success: false, error: 'RESEND_API_KEY non définie.' };
+  const to = String(email || '').trim();
+  if (!to) return { success: false, error: 'Adresse e-mail du client absente.' };
+  const approved = String(decision || '').toLowerCase() === 'approve';
+  const safeSubject = String(subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
+  if (!safeSubject || !String(bodyText || '').trim()) return { success: false, error: 'Objet et contenu du message client obligatoires.' };
+  const summary = approved
+    ? infoTable([
+        infoRow('Référence', escapeHtml(reference || '—')),
+        infoRow('Montant ajouté', escapeHtml(fmt(amountXAF)) + ' FCFA', '#34d399'),
+        ...(Number.isFinite(Number(newBalance)) ? [infoRow('Nouveau solde', escapeHtml(fmt(newBalance)) + ' FCFA')] : []),
+      ])
+    : infoTable([
+        infoRow('Référence', escapeHtml(reference || '—')),
+        infoRow('Décision', 'Réclamation non acceptée', '#f87171'),
+      ]);
+  const content =
+    '<div style="font-size:20px;color:#e8eaf0;font-weight:700;margin:0 0 22px;font-family:Arial,sans-serif;">' + escapeHtml(safeSubject) + '</div>' +
+    renderBodyToHtml(bodyText) +
+    (!approved && adminNote
+      ? '<div style="margin:18px 0;padding:16px 18px;border:1px solid #65383b;border-radius:6px;background:#211518;">' +
+        '<div style="color:#fca5a5;font-size:11px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;margin-bottom:8px;font-family:Arial,sans-serif;">Motif du refus</div>' +
+        '<div style="color:#f3d5d5;font-size:13px;line-height:1.7;white-space:pre-wrap;font-family:Arial,sans-serif;">' + escapeHtml(adminNote) + '</div></div>'
+      : '') +
+    summary +
+    ctaButton('Consulter mon portefeuille', SITE_URL + '/wallet.html', approved ? 'green' : 'gold');
+  try {
+    const result = await resend.emails.send({
+      from: FROM, to, reply_to: REPLY_TO, subject: safeSubject,
+      html: userTemplate(safeSubject, String(bodyText).trim().slice(0, 140), content),
+    });
+    if (result && result.error) return { success: false, error: result.error.message || 'Resend a refusé le message.' };
+    console.log('[Email réclamation] Décision ' + (approved ? 'validée' : 'refusée') + ' envoyée à ' + to);
+    return { success: true, id: (result && result.data && result.data.id) || (result && result.id) || null };
+  } catch (error) {
+    console.error('[Email réclamation] Réponse client:', error.message);
+    return { success: false, error: error.message || 'Échec de l’envoi au client.' };
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════
 // EXPORTS
 // ═══════════════════════════════════════════════════════════════
@@ -681,4 +763,6 @@ module.exports = {
   sendPartnershipEmail,
   sendAdminUserMessage,
   sendAdminUserMessages,
+  sendRechargeClaimAdminAlert,
+  sendRechargeClaimDecisionEmail,
 };

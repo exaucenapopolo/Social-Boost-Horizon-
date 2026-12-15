@@ -502,6 +502,29 @@
       border-color: var(--wallet-primary);
     }
 
+    /* Action distincte de la vérification : ouvrir une réclamation AshTech Pay. */
+    .btn-claim {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(255, 184, 0, 0.12);
+      color: var(--wallet-secondary);
+      border: 1px solid rgba(255, 184, 0, 0.34);
+      padding: 4px 12px;
+      border-radius: 20px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-decoration: none;
+      transition: all 0.3s;
+      cursor: pointer;
+      margin-top: 4px;
+    }
+    .btn-claim:hover {
+      background: var(--wallet-secondary);
+      color: #111827;
+      border-color: var(--wallet-secondary);
+    }
+
     .modal {
       display: none;
       position: fixed;
@@ -809,7 +832,7 @@
         <div class="claim-modal-icon"><i class="fa-solid fa-headset"></i></div>
         <div>
           <h3 id="rechargeClaimTitle">Signaler un paiement</h3>
-          <p>Envoyez une preuve lisible du paiement non crédité. Notre équipe vérifiera votre opération.</p>
+          <p>Envoyez une preuve lisible du paiement non crédité. Notre équipe vous répondra dans votre portefeuille et par e-mail.</p>
         </div>
         <button type="button" id="rechargeClaimClose" class="claim-modal-close" aria-label="Fermer">&times;</button>
       </div>
@@ -1316,10 +1339,13 @@
           closeRechargeClaim();
           rechargeClaimFiles.value = '';
           refreshRechargeClaimPreview();
-          showNotification(
-            result.alreadyExists ? 'Une réclamation existe déjà pour cette recharge.' : 'Votre réclamation a été transmise au support.',
-            'success'
-          );
+          const claimNotice = result.alreadyExists
+            ? 'Une réclamation existe déjà pour cette recharge.'
+            : result.adminNotificationSent
+              ? 'Votre réclamation a été transmise au support. La réponse sera aussi envoyée par e-mail.'
+              : 'Votre réclamation est enregistrée, mais l’alerte e-mail au support n’a pas été confirmée. Votre demande reste bien conservée.';
+          showNotification(claimNotice, result.alreadyExists || result.adminNotificationSent ? 'success' : 'error');
+          await loadActivities();
         } catch (error) {
           rechargeClaimStatus.textContent = error.message || 'Erreur pendant l’envoi.';
           showNotification(error.message || 'Impossible d’envoyer la réclamation.', 'error');
@@ -1468,13 +1494,26 @@
             throw new Error(ashtechHistory.error || 'Impossible de charger cet historique de recharge.');
           }
           (ashtechHistory.transactions || []).forEach(item => {
-            all.push({
-              __id: item.id,
-              __ts: Number(item.createdAtMs || 0),
-              __type: 'ashtechpay',
-              ...item
-            });
+            all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'ashtechpay', ...item });
           });
+
+          // Les décisions du support sont relues depuis le serveur pour rester visibles sur tous les appareils.
+          const claimsByReference = new Map();
+          try {
+            const claimsResponse = await fetch('https://socialboosthorizon.com/api/ashtechpay/claims', {
+              headers: { 'Authorization': 'Bearer ' + ashtechToken, 'Cache-Control': 'no-store' }
+            });
+            const claimsPayload = await claimsResponse.json().catch(() => ({}));
+            if (claimsResponse.ok && claimsPayload.success && Array.isArray(claimsPayload.claims)) {
+              claimsPayload.claims.forEach(claim => {
+                if (claim.transactionReference) claimsByReference.set(String(claim.transactionReference), claim);
+              });
+            } else if (!claimsResponse.ok) {
+              console.warn('[Wallet] Réponses des réclamations indisponibles:', claimsPayload.error || claimsResponse.status);
+            }
+          } catch (claimReadError) {
+            console.warn('[Wallet] Lecture des réclamations indisponible:', claimReadError.message);
+          }
 
           const adminAdjustments = await adminAdjustmentsPromise;
           adminAdjustments.forEach(item => {
@@ -1581,9 +1620,13 @@
                 : 'https://socialboosthorizon.com/payment-success.html?transactionId=' + encodeURIComponent(item.__id) + '&source=' + encodeURIComponent(item.__type);
               verifyLink = `<a href="${verifyUrl}" class="btn-verify" target="_blank"><i class="fas fa-check-circle"></i> Vérifier</a>`;
             }
-            const claimButton=item.__type==='ashtechpay'&&String(item.status||'').toUpperCase()!=='CONFIRMED'
-              ?`<button type="button" class="btn-verify" data-claim-reference="${encodeURIComponent(String(item.__id||''))}"><i class="fas fa-headset"></i> Signaler</button>`
+            const claimRecord = item.__type === 'ashtechpay' ? claimsByReference.get(String(item.__id || item.id || '')) : null;
+            const claimButton=item.__type==='ashtechpay'&&!claimRecord&&String(item.status||'').toUpperCase()!=='CONFIRMED'
+              ?`<button type="button" class="btn-claim" data-claim-reference="${encodeURIComponent(String(item.__id||''))}"><i class="fas fa-headset"></i> Signaler</button>`
               :'';
+            const claimStatusLabel = claimRecord ? (String(claimRecord.status || 'pending').toLowerCase() === 'approved' ? 'Réclamation acceptée' : String(claimRecord.status || 'pending').toLowerCase() === 'rejected' ? 'Réclamation refusée' : 'Réclamation reçue · En cours de traitement') : '';
+            const claimResponseText = claimRecord ? (claimRecord.customerMessage || claimRecord.adminNote || (claimRecord.status === 'pending' ? 'Votre preuve a bien été transmise. Vous recevrez la réponse ici et par e-mail.' : 'La décision du support est disponible.')) : '';
+            const claimStatusHtml = claimRecord ? `<div class="wallet-claim-response" style="grid-column:1/-1;margin-top:9px;padding:11px 12px;border:1px solid rgba(0,212,170,.22);border-radius:10px;background:rgba(0,212,170,.07);font-size:.78rem;line-height:1.6;"><strong style="display:block;margin-bottom:4px;color:#00D4AA;">${claimStatusLabel}</strong><div style="white-space:pre-wrap;overflow-wrap:anywhere;color:rgba(255,255,255,.82);">${escapeWalletText(claimResponseText)}</div>${claimRecord.status==='pending'?'<div style="margin-top:5px;color:rgba(255,255,255,.62);">La réponse sera également envoyée par e-mail.</div>':''}</div>` : '';
 
             const div = document.createElement('div');
             div.className = `activity-item ${typeClass}`;
@@ -1602,6 +1645,7 @@
                 <span class="activity-status ${statusClass}">${status}</span>
                 ${verifyLink}
                 ${claimButton}
+                ${claimStatusHtml}
               </div>
             `;
             activityList.appendChild(div);

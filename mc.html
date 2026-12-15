@@ -1563,9 +1563,9 @@ async function loadRechargeClaims(){
    const currency=String(claim.requestedCurrency||'').toUpperCase();
    const defaultAmount=(currency==='XAF'||currency==='XOF')?String(Math.round(Number(claim.requestedAmount||0))):'';
    const images=(claim.screenshots||[]).slice(0,2).map((url,index)=>
-    '<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:6px 8px 0 0;"><img src="'+esc(url)+'" alt="Preuve '+(index+1)+'" style="width:120px;height:100px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"></a>'
+    '<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer" title="Ouvrir la preuve '+(index+1)+' en taille réelle" style="display:inline-block;margin:8px 10px 0 0;"><img src="'+esc(url)+'" alt="Preuve '+(index+1)+'" style="width:160px;height:125px;object-fit:contain;background:#080e17;border-radius:9px;border:1px solid var(--border);"></a>'
    ).join('');
-   return '<article data-claim-card="'+esc(id)+'" style="padding:18px;margin:0 0 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);">'
+   return '<article data-claim-card="'+esc(id)+'" data-claim-email="'+esc(claim.userEmail||'')+'" data-claim-name="'+esc(claim.userName||'Client')+'" data-claim-reference="'+esc(claim.transactionReference||'')+'" style="padding:18px;margin:0 0 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);">'
     +'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;"><div><strong>'+esc(claim.userName||'Client')+'</strong><div style="font-size:.8rem;color:var(--text-muted);margin-top:4px;">'+esc(claim.userEmail||claim.userId||'')+' · '+esc(claim.countryName||'')+'</div></div>'
     +'<span class="badge '+(pending?'badge-pending':claim.status==='approved'?'badge-success':'badge-failed')+'">'+esc(claim.status||'pending')+'</span></div>'
     +'<div style="display:flex;gap:18px;flex-wrap:wrap;font-size:.82rem;margin-top:12px;"><span><strong>Référence :</strong> '+esc(claim.transactionReference||'—')+'</span>'
@@ -1578,31 +1578,110 @@ async function loadRechargeClaims(){
        +'<label style="font-size:.78rem;color:var(--text-muted);">Note / motif<textarea id="claim-note-'+esc(id)+'" class="msg-area" rows="2" maxlength="500" placeholder="Obligatoire en cas de refus" style="margin-top:5px;min-height:58px;"></textarea></label></div>'
        +'<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px;"><button class="btn btn-outline btn-sm" onclick="decideRechargeClaim(\''+id+'\',\'reject\')"><i class="fas fa-times"></i> Refuser</button>'
        +'<button class="btn btn-primary btn-sm" onclick="decideRechargeClaim(\''+id+'\',\'approve\')"><i class="fas fa-check"></i> Valider et créditer</button></div>'
-      :'<div style="margin-top:12px;font-size:.8rem;color:var(--text-muted);">Décision : '+esc(claim.adminNote||'—')+(claim.acceptedAmountXAF!=null?' · Crédit : '+Number(claim.acceptedAmountXAF).toLocaleString('fr-FR')+' FCFA':'')+'</div>')
+      :'<div style="margin-top:12px;font-size:.8rem;color:var(--text-muted);">Décision : '+esc(claim.adminNote||'—')+(claim.acceptedAmountXAF!=null?' · Crédit : '+Number(claim.acceptedAmountXAF).toLocaleString('fr-FR')+' FCFA':'')+(claim.customerEmailStatus?' · E-mail client : '+esc(claim.customerEmailStatus):'')+'</div>')
     +'</article>';
   }).join('');
  }catch(error){
   container.innerHTML='<div class="error-msg" style="display:block;">'+esc(error.message||'Erreur de chargement.')+'</div>';
  }
 }
-async function decideRechargeClaim(claimId,decision){
+let pendingRechargeClaimDecision = null;
+
+function ensureRechargeClaimEmailModal(){
+ let modal=document.getElementById('rechargeClaimEmailModal');
+ if(modal)return modal;
+ modal=document.createElement('div');
+ modal.id='rechargeClaimEmailModal';
+ modal.style.cssText='display:none;position:fixed;inset:0;z-index:10050;background:rgba(2,6,12,.82);backdrop-filter:blur(8px);padding:18px;overflow-y:auto;align-items:center;justify-content:center;';
+ modal.innerHTML=
+  '<section style="width:min(720px,100%);margin:auto;background:var(--bg-card);border:1px solid var(--border-strong);border-radius:14px;padding:22px;box-shadow:0 24px 80px rgba(0,0,0,.5);">'
+  +'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:18px;"><div><div style="font-size:.68rem;letter-spacing:1.5px;text-transform:uppercase;color:var(--gold);font-weight:800;">Réponse au client</div><h3 id="rechargeClaimEmailTitle" style="font-size:1.2rem;margin-top:4px;">Préparer l’e-mail</h3><p id="rechargeClaimEmailRecipient" style="font-size:.8rem;color:var(--text-muted);margin-top:4px;"></p></div><button type="button" id="rechargeClaimEmailClose" class="btn btn-outline btn-sm" aria-label="Fermer">×</button></div>'
+  +'<label style="display:block;font-size:.78rem;color:var(--text-muted);margin-bottom:6px;">Objet de l’e-mail</label><input id="rechargeClaimEmailSubject" class="modal-select" maxlength="180" style="width:100%;margin-bottom:14px;font-size:15px;">'
+  +'<label style="display:block;font-size:.78rem;color:var(--text-muted);margin-bottom:6px;">Message envoyé au client</label><textarea id="rechargeClaimEmailBody" class="msg-area" rows="13" maxlength="8000" style="width:100%;min-height:250px;line-height:1.65;"></textarea>'
+  +'<p style="font-size:.75rem;color:var(--text-muted);margin-top:9px;">Le message sera envoyé par e-mail et conservé dans le portefeuille du client. Le motif du refus est également enregistré.</p>'
+  +'<div style="display:flex;justify-content:flex-end;gap:9px;flex-wrap:wrap;margin-top:18px;"><button type="button" id="rechargeClaimEmailCancel" class="btn btn-outline">Annuler</button><button type="button" id="rechargeClaimEmailSend" class="btn btn-primary btn-sm">Confirmer la décision et envoyer</button></div>'
+  +'<div id="rechargeClaimEmailError" style="display:none;color:var(--red);font-size:.8rem;margin-top:12px;"></div>'
+  +'</section>';
+ document.body.appendChild(modal);
+ const close=()=>{modal.style.display='none';pendingRechargeClaimDecision=null;};
+ modal.addEventListener('click',event=>{if(event.target===modal)close();});
+ modal.querySelector('#rechargeClaimEmailClose').addEventListener('click',close);
+ modal.querySelector('#rechargeClaimEmailCancel').addEventListener('click',close);
+ modal.querySelector('#rechargeClaimEmailSend').addEventListener('click',submitRechargeClaimDecisionEmail);
+ modal._close=close;
+ return modal;
+}
+
+function decideRechargeClaim(claimId,decision){
  const card=document.querySelector('[data-claim-card="'+claimId+'"]');
  if(!card)return;
  const amount=Number(document.getElementById('claim-amount-'+claimId)?.value);
  const adminNote=(document.getElementById('claim-note-'+claimId)?.value||'').trim();
  if(decision==='approve'&&(!Number.isSafeInteger(amount)||amount<=0))return showToast('Montant à créditer invalide.');
  if(decision==='reject'&&adminNote.length<3)return showToast('Indiquez le motif du refus.');
- const prompt=decision==='approve'?'Confirmer le crédit de '+amount.toLocaleString('fr-FR')+' FCFA ?':'Confirmer le refus de cette réclamation ?';
- if(!confirm(prompt))return;
- const buttons=card.querySelectorAll('button');buttons.forEach(button=>button.disabled=true);
+ const name=card.dataset.claimName||'Bonjour';
+ const reference=card.dataset.claimReference||'';
+ const amountLabel=amount.toLocaleString('fr-FR')+' FCFA';
+ const subject=decision==='approve'
+  ?'Votre recharge est confirmée — Social Boost Horizon'
+  :'Mise à jour de votre réclamation de paiement — Social Boost Horizon';
+ const body=decision==='approve'
+  ?[
+   'Bonjour '+name+',','',
+   'Nous avons le plaisir de vous confirmer que votre réclamation concernant la recharge '+(reference?'référencée '+reference:'')+' a été examinée et acceptée.','',
+   'Nous vous remercions sincèrement pour votre fidélité et pour la confiance que vous accordez à Social Boost Horizon.','',
+   'Bonne nouvelle : le montant de '+amountLabel+' a été ajouté à votre portefeuille. Votre solde a bien été mis à jour. Vous pouvez dès maintenant vous connecter à votre compte et lancer vos commandes en toute tranquillité.','',
+   'Si vous rencontrez la moindre difficulté ou si vous avez une question, écrivez-nous directement à support@socialboosthorizon.com. Notre équipe prendra votre demande en charge dans les meilleurs délais.','',
+   'Merci encore de faire confiance à Social Boost Horizon.','','Cordialement,','L’équipe Social Boost Horizon'
+  ].join('\n')
+  :[
+   'Bonjour '+name+',','',
+   'Nous revenons vers vous au sujet de votre réclamation concernant la recharge '+(reference?'référencée '+reference:'')+'.','',
+   'Après examen des informations et des preuves transmises, nous ne sommes malheureusement pas en mesure d’accepter cette réclamation en l’état.','',
+   'Motif du refus : '+adminNote,'',
+   'Nous sommes désolés pour cette situation et vous remercions d’avoir pris le temps de nous contacter. Vous pouvez répondre directement à cet e-mail pour nous transmettre des précisions ou des éléments complémentaires. Notre équipe reste disponible pour vous accompagner.','',
+   'Merci de votre compréhension.','','Cordialement,','L’équipe Social Boost Horizon'
+  ].join('\n');
+ pendingRechargeClaimDecision={claimId,decision,amount,adminNote};
+ const modal=ensureRechargeClaimEmailModal();
+ modal.querySelector('#rechargeClaimEmailTitle').textContent=decision==='approve'?'Confirmer le crédit et le message':'Confirmer le refus et le message';
+ modal.querySelector('#rechargeClaimEmailRecipient').textContent='Destinataire : '+(card.dataset.claimEmail||'adresse du client non renseignée');
+ modal.querySelector('#rechargeClaimEmailSubject').value=subject;
+ modal.querySelector('#rechargeClaimEmailBody').value=body;
+ modal.querySelector('#rechargeClaimEmailError').style.display='none';
+ modal.querySelector('#rechargeClaimEmailSend').textContent=decision==='approve'?'Valider, créditer et envoyer':'Refuser et envoyer';
+ modal.style.display='flex';
+}
+
+async function submitRechargeClaimDecisionEmail(){
+ const modal=ensureRechargeClaimEmailModal();
+ const pending=pendingRechargeClaimDecision;
+ if(!pending)return;
+ const subject=(modal.querySelector('#rechargeClaimEmailSubject').value||'').trim();
+ const emailBody=(modal.querySelector('#rechargeClaimEmailBody').value||'').trim();
+ const errorEl=modal.querySelector('#rechargeClaimEmailError');
+ if(!subject||!emailBody){errorEl.textContent='Renseignez l’objet et le contenu du message.';errorEl.style.display='block';return;}
+ const buttons=modal.querySelectorAll('button');buttons.forEach(button=>button.disabled=true);
+ const actionButton=modal.querySelector('#rechargeClaimEmailSend');
+ actionButton.textContent='Traitement en cours…';
+ const submittedDecision=pending.decision;
  try{
-  const result=await fetchAdmin('/finance/recharge-claims/'+encodeURIComponent(claimId)+'/decision',{
-   method:'POST',body:JSON.stringify({decision,amountXAF:amount,adminNote})
+  const result=await fetchAdmin('/finance/recharge-claims/'+encodeURIComponent(pending.claimId)+'/decision',{
+   method:'POST',
+   body:JSON.stringify({decision:pending.decision,amountXAF:pending.amount,adminNote:pending.adminNote,emailSubject:subject,emailBody:emailBody})
   });
-  showToast(result.alreadyProcessed?'Cette réclamation a déjà été traitée.':decision==='approve'?'Réclamation validée et solde crédité.':'Réclamation refusée.');
+  modal._close();
+  if(result.alreadyProcessed)showToast('Cette réclamation a déjà été traitée.');
+  else if(result.emailSent)showToast(submittedDecision==='approve'?'Réclamation validée, solde crédité et e-mail envoyé.':'Réclamation refusée et e-mail envoyé.');
+  else showError('Décision enregistrée, mais l’e-mail n’a pas été envoyé : '+(result.emailError||'erreur du service e-mail'));
   await loadRechargeClaims();
  }catch(error){
-  showError('Réclamation : '+error.message);buttons.forEach(button=>button.disabled=false);
+  errorEl.textContent=error.message||'Impossible de traiter la réclamation.';
+  errorEl.style.display='block';
+  showError('Réclamation : '+error.message);
+ }finally{
+  buttons.forEach(button=>button.disabled=false);
+  actionButton.textContent=submittedDecision==='approve'?'Valider, créditer et envoyer':'Refuser et envoyer';
  }
 }
 

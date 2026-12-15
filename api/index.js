@@ -3,7 +3,7 @@ const cors    = require('cors');
 const admin   = require('firebase-admin');
 const crypto  = require('crypto');
 
-const { sendWelcomeEmail, sendPartnershipEmail, sendAdminUserMessage, sendAdminUserMessages } = require('./email-service.js');
+const { sendWelcomeEmail, sendPartnershipEmail, sendAdminUserMessage, sendAdminUserMessages, sendRechargeClaimAdminAlert, sendRechargeClaimDecisionEmail } = require('./email-service.js');
 
 const app = express();
 
@@ -4097,78 +4097,93 @@ app.get('/api/ashtechpay/history', checkAuth, async (req, res) => {
 });
 
 
+app.get('/api/ashtechpay/claims', checkAuth, async (req, res) => {
+  try {
+    const snapshot = await db.collection('ashtechpayRechargeClaims').where('userId', '==', req.user.uid).limit(100).get();
+    const claims = snapshot.docs.map(doc => {
+      const data = doc.data() || {};
+      return {
+        id: doc.id, transactionReference: data.transactionReference || '',
+        status: data.status || 'pending', adminNote: data.adminNote || '',
+        customerEmailSubject: data.customerEmailSubject || '', customerMessage: data.customerMessage || '',
+        customerEmailStatus: data.customerEmailStatus || '',
+        acceptedAmountXAF: data.acceptedAmountXAF == null ? null : Number(data.acceptedAmountXAF),
+        createdAt: financeTimestampIso(data.createdAt), processedAt: financeTimestampIso(data.processedAt),
+      };
+    }).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    res.set('Cache-Control', 'no-store, private');
+    return res.json({ success: true, claims });
+  } catch (error) {
+    console.error('[AshTech Pay] Réclamations utilisateur:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger vos réclamations.' });
+  }
+});
+
 app.post('/api/ashtechpay/claims', checkAuth, async (req, res) => {
   const userId = String(req.user.uid || '').trim();
   const reference = String(req.body?.reference || '').trim().slice(0, 180);
   const message = String(req.body?.message || '').trim().slice(0, 1000);
   const screenshots = Array.isArray(req.body?.screenshots) ? req.body.screenshots.slice(0, 3) : [];
   if (!reference) return res.status(400).json({ success: false, error: 'Référence de recharge requise.' });
-  if (screenshots.length < 1 || screenshots.length > 2) {
-    return res.status(400).json({ success: false, error: 'Ajoutez une ou deux captures d’écran du paiement.' });
-  }
-  if (!screenshots.every(url => typeof url === 'string' && url.startsWith('https://res.cloudinary.com/do83voiqy/image/upload/'))) {
-    return res.status(400).json({ success: false, error: 'Une capture fournie ne provient pas de notre espace Cloudinary.' });
-  }
-
+  if (screenshots.length < 1 || screenshots.length > 2) return res.status(400).json({ success: false, error: 'Ajoutez une ou deux captures d’écran du paiement.' });
+  if (!screenshots.every(url => typeof url === 'string' && url.startsWith('https://res.cloudinary.com/do83voiqy/image/upload/'))) return res.status(400).json({ success: false, error: 'Une capture fournie ne provient pas de notre espace Cloudinary.' });
   const paymentRef = db.collection('ashtechpayTransactions').doc(reference);
   const claimId = crypto.createHash('sha256').update('ashtech-claim|' + userId + '|' + reference).digest('hex');
   const claimRef = db.collection('ashtechpayRechargeClaims').doc(claimId);
   const userRef = db.collection('users').doc(userId);
   try {
     const result = await db.runTransaction(async transaction => {
-      const [paymentDoc, claimDoc, userDoc] = await Promise.all([
-        transaction.get(paymentRef), transaction.get(claimRef), transaction.get(userRef)
-      ]);
-      if (!paymentDoc.exists) {
-        const error = new Error('Cette référence AshTech est introuvable. Ouvrez la recharge depuis votre historique puis réessayez.');
-        error.statusCode = 404; throw error;
-      }
+      const [paymentDoc, claimDoc, userDoc] = await Promise.all([transaction.get(paymentRef), transaction.get(claimRef), transaction.get(userRef)]);
+      if (!paymentDoc.exists) { const error = new Error('Cette référence AshTech est introuvable. Ouvrez la recharge depuis votre historique puis réessayez.'); error.statusCode = 404; throw error; }
       const payment = paymentDoc.data() || {};
-      if (payment.userId !== userId) {
-        const error = new Error('Cette recharge ne correspond pas à votre compte.');
-        error.statusCode = 403; throw error;
-      }
-      if (payment.status === 'CONFIRMED' || payment.creditedAt) {
-        const error = new Error('Cette recharge est déjà confirmée et créditée.');
-        error.statusCode = 409; throw error;
-      }
-      if (claimDoc.exists) {
-        const previous = claimDoc.data() || {};
-        return { alreadyExists: true, status: previous.status || 'pending' };
-      }
+      if (payment.userId !== userId) { const error = new Error('Cette recharge ne correspond pas à votre compte.'); error.statusCode = 403; throw error; }
+      if (payment.status === 'CONFIRMED' || payment.creditedAt) { const error = new Error('Cette recharge est déjà confirmée et créditée.'); error.statusCode = 409; throw error; }
+      if (claimDoc.exists) return { alreadyExists: true, status: (claimDoc.data() || {}).status || 'pending' };
       const user = userDoc.exists ? userDoc.data() || {} : {};
-      transaction.set(claimRef, {
-        userId,
-        userName: user.displayName || user.username || user.name || req.user.name || 'Client',
+      const claim = {
+        userId, userName: user.displayName || user.username || user.name || req.user.name || 'Client',
         userEmail: user.email || req.user.email || null,
-        transactionReference: reference,
-        ashtechTransactionId: payment.ashtechTransactionId || null,
-        providerStatus: payment.status || 'PENDING',
-        requestedAmount: Number(payment.requestedAmount || 0),
+        transactionReference: reference, ashtechTransactionId: payment.ashtechTransactionId || null,
+        providerStatus: payment.status || 'PENDING', requestedAmount: Number(payment.requestedAmount || 0),
         requestedCurrency: String(payment.requestedCurrency || payment.currency || '').toUpperCase(),
-        countryCode: payment.countryCode || null,
-        countryName: payment.countryName || null,
-        message,
-        screenshots,
-        status: 'pending',
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-      return { alreadyExists: false, status: 'pending' };
+        countryCode: payment.countryCode || null, countryName: payment.countryName || null,
+        message, screenshots, status: 'pending', adminAlertEmailStatus: 'pending',
+        createdAt: admin.firestore.FieldValue.serverTimestamp(), updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+      transaction.set(claimRef, claim);
+      return { alreadyExists: false, status: 'pending', userName: claim.userName, userEmail: claim.userEmail, requestedAmount: claim.requestedAmount, requestedCurrency: claim.requestedCurrency, countryName: claim.countryName, providerStatus: claim.providerStatus };
     });
+    let adminNotificationSent = false;
+    let adminNotificationError = null;
+    if (!result.alreadyExists) {
+      const notification = await sendRechargeClaimAdminAlert({
+        userName: result.userName, userEmail: result.userEmail, reference,
+        amount: result.requestedAmount, currency: result.requestedCurrency,
+        country: result.countryName, providerStatus: result.providerStatus, screenshots,
+      }).catch(error => ({ success: false, error: error.message || 'Échec de notification.' }));
+      adminNotificationSent = Boolean(notification && notification.success);
+      adminNotificationError = adminNotificationSent ? null : String(notification && notification.error || 'Notification non envoyée');
+      try {
+        await claimRef.set({
+          adminAlertEmailStatus: adminNotificationSent ? 'sent' : 'failed',
+          adminAlertEmailSentAt: adminNotificationSent ? admin.firestore.FieldValue.serverTimestamp() : null,
+          adminAlertEmailError: adminNotificationError,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+      } catch (saveError) {
+        console.warn('[AshTech Pay] État de notification admin non enregistré:', saveError.message);
+      }
+    }
     res.set('Cache-Control', 'no-store, private');
     return res.status(result.alreadyExists ? 200 : 201).json({
-      success: true, ...result,
-      message: result.alreadyExists ? 'Une réclamation existe déjà pour cette recharge.' : 'Votre réclamation a été transmise au support.'
+      success: true, ...result, adminNotificationSent,
+      message: result.alreadyExists ? 'Une réclamation existe déjà pour cette recharge.' : 'Votre réclamation a été transmise au support.',
     });
   } catch (error) {
     console.error('[AshTech Pay] Réclamation client:', error.message);
-    return res.status(error.statusCode || 500).json({
-      success: false, error: error.statusCode ? error.message : 'Impossible d’envoyer votre réclamation. Réessayez.'
-    });
+    return res.status(error.statusCode || 500).json({ success: false, error: error.statusCode ? error.message : 'Impossible d’envoyer votre réclamation. Réessayez.' });
   }
 });
-
 app.post('/api/ashtechpay/status', checkAuth, async (req, res) => {
   const userId = req.user.uid;
   const reference = String(req.body?.reference || req.query?.reference || '').trim();
@@ -8806,39 +8821,43 @@ function financeDepositStatus(status){
  if(['pending','processing','initiated','waiting','otp_required','in_progress'].includes(value))return 'PENDING';
  return String(status||'UNKNOWN').toUpperCase();
 }
-// Normalise les anciens soldes FCFA sans convertir silencieusement une valeur illisible en zéro.
+// Normalise les soldes FCFA enregistrés sous forme numérique ou de chaîne monétaire.
 function readStoredXafBalance(raw){
- if(raw===null||raw===undefined||raw==='')return {valid:true,value:0};
- let value=raw;
- if(typeof value==='string'){
-  let input=value.trim().replace(/FCFA|XAF/gi,'').replace(/[\s\u00a0\u202f'’]/g,'');
-  if(!input)return {valid:true,value:0};
-  const sign=input.startsWith('-')?'-':'';
-  if(sign)input=input.slice(1);
-  if(/^\d+$/.test(input)){
-   value=Number(sign+input);
-  }else if(/^\d{1,3}(?:[.,]\d{3})+$/.test(input)){
-   value=Number(sign+input.replace(/[.,]/g,''));
-  }else{
-   const lastDot=input.lastIndexOf('.');
-   const lastComma=input.lastIndexOf(',');
-   const lastSep=Math.max(lastDot,lastComma);
-   if(lastSep<0)return {valid:false,error:'format texte non reconnu'};
-   const fraction=input.slice(lastSep+1);
-   const whole=input.slice(0,lastSep);
-   if(!/^\d{1,2}$/.test(fraction)||!whole)return {valid:false,error:'format monétaire non reconnu'};
-   const grouped=whole.replace(/[.,]/g,'');
-   if(!/^\d+$/.test(grouped))return {valid:false,error:'format monétaire non reconnu'};
-   value=Number(sign+grouped+'.'+fraction);
+  if(raw===null||raw===undefined||raw==='')return {valid:true,value:0};
+  let value=raw;
+  if(typeof value==='string'){
+    let input=value.trim();
+    try{input=input.normalize('NFKC');}catch(_){}
+    input=input.replace(/(?:F\s*CFA|FCFA|XAF|CFA)/gi,'').replace(/[\s\u00a0\u202f\u2007\u2009\u200b\ufeff'’]/g,'').trim();
+    if(!input)return {valid:true,value:0};
+    const signMatch=input.match(/^([+-]?)/);
+    const sign=signMatch?signMatch[1]:'';
+    if(sign)input=input.slice(sign.length);
+    if(/^\d+$/.test(input))value=Number(sign+input);
+    else if(/^\d{1,3}(?:[.,]\d{3})+$/.test(input))value=Number(sign+input.replace(/[.,]/g,''));
+    else if(/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(input))value=Number(sign+input);
+    else{
+      const lastSep=Math.max(input.lastIndexOf('.'),input.lastIndexOf(','));
+      if(lastSep<0)return {valid:false,error:'format texte non reconnu'};
+      const fraction=input.slice(lastSep+1);
+      const whole=input.slice(0,lastSep);
+      const groupedWhole=whole.replace(/[.,]/g,'');
+      const validWhole=/^\d+$/.test(groupedWhole)&&(/^\d+$/.test(whole)||/^\d{1,3}(?:[.,]\d{3})+$/.test(whole));
+      if(!validWhole||! /^\d{1,2}$/.test(fraction))return {valid:false,error:'format monétaire non reconnu'};
+      if(!/^0+$/.test(fraction))return {valid:false,error:'un solde FCFA ne peut pas contenir de fraction non nulle'};
+      value=Number(sign+groupedWhole);
+    }
+  }else if(typeof value==='bigint'){
+    if(value>BigInt(Number.MAX_SAFE_INTEGER)||value<BigInt(Number.MIN_SAFE_INTEGER))return {valid:false,error:'montant hors plage'};
+    value=Number(value);
+  }else if(value&&typeof value.toNumber==='function'){
+    try{value=value.toNumber();}catch(_){return {valid:false,error:'valeur numérique illisible'};}
   }
- }else if(value&&typeof value.toNumber==='function'){
-  try{value=value.toNumber();}catch(_){return {valid:false,error:'valeur numérique illisible'};}
- }
- if(typeof value!=='number'||!Number.isFinite(value))return {valid:false,error:'valeur non numérique'};
- const rounded=Math.round(value);
- if(Math.abs(value-rounded)>0.000001)return {valid:false,error:'solde fractionnaire; les montants FCFA doivent être entiers'};
- if(!Number.isSafeInteger(rounded))return {valid:false,error:'montant hors plage'};
- return {valid:true,value:rounded};
+  if(typeof value!=='number'||!Number.isFinite(value))return {valid:false,error:'valeur non numérique'};
+  const rounded=Math.round(value);
+  if(Math.abs(value-rounded)>0.000001)return {valid:false,error:'solde fractionnaire; les montants FCFA doivent être entiers'};
+  if(!Number.isSafeInteger(rounded))return {valid:false,error:'montant hors plage'};
+  return {valid:true,value:rounded};
 }
 adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
  const userId=String(req.params.userId||'').trim();
@@ -8908,6 +8927,8 @@ adminRouter.get('/finance/recharge-claims', async (req, res) => {
         message: data.message || '', screenshots: Array.isArray(data.screenshots) ? data.screenshots.slice(0, 2) : [],
         status: data.status || 'pending', adminNote: data.adminNote || '',
         acceptedAmountXAF: data.acceptedAmountXAF == null ? null : Number(data.acceptedAmountXAF),
+        customerEmailSubject: data.customerEmailSubject || '', customerMessage: data.customerMessage || '',
+        customerEmailStatus: data.customerEmailStatus || '', adminAlertEmailStatus: data.adminAlertEmailStatus || '',
         createdAt: financeTimestampIso(data.createdAt), processedAt: financeTimestampIso(data.processedAt)
       };
     });
@@ -8924,15 +8945,15 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
   const decision = String(req.body?.decision || '').trim().toLowerCase();
   const adminNote = String(req.body?.adminNote || '').trim().slice(0, 500);
   const amountXAF = Number(req.body?.amountXAF);
+  const emailSubject = String(req.body?.emailSubject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
+  let customerEmailBody = String(req.body?.emailBody || '').trim().slice(0, 8000);
   const validId = claimId.length === 64 && claimId.split('').every(ch => '0123456789abcdef'.includes(ch.toLowerCase()));
   if (!validId) return res.status(400).json({ success: false, error: 'Réclamation invalide.' });
   if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ success: false, error: 'Décision invalide.' });
-  if (decision === 'approve' && (!Number.isSafeInteger(amountXAF) || amountXAF <= 0 || amountXAF > 100000000)) {
-    return res.status(400).json({ success: false, error: 'Saisissez le montant exact à créditer en FCFA.' });
-  }
-  if (decision === 'reject' && adminNote.length < 3) {
-    return res.status(400).json({ success: false, error: 'Indiquez un motif de refus (3 caractères minimum).' });
-  }
+  if (decision === 'approve' && (!Number.isSafeInteger(amountXAF) || amountXAF <= 0 || amountXAF > 100000000)) return res.status(400).json({ success: false, error: 'Saisissez le montant exact à créditer en FCFA.' });
+  if (decision === 'reject' && adminNote.length < 3) return res.status(400).json({ success: false, error: 'Indiquez le motif du refus (3 caractères minimum).' });
+  if (!emailSubject || !customerEmailBody) return res.status(400).json({ success: false, error: 'Préparez l’objet et le message qui seront envoyés au client.' });
+  if (decision === 'reject' && !customerEmailBody.toLocaleLowerCase().includes(adminNote.toLocaleLowerCase())) customerEmailBody += '\n\nMotif du refus : ' + adminNote;
 
   const claimRef = db.collection('ashtechpayRechargeClaims').doc(claimId);
   let auditCredit = null;
@@ -8941,16 +8962,22 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
       const claimDoc = await transaction.get(claimRef);
       if (!claimDoc.exists) { const error = new Error('Réclamation introuvable.'); error.statusCode = 404; throw error; }
       const claim = claimDoc.data() || {};
-      if (claim.status !== 'pending') {
-        return { alreadyProcessed: true, status: claim.status, acceptedAmountXAF: Number(claim.acceptedAmountXAF || 0) };
-      }
+      if (claim.status !== 'pending') return {
+        alreadyProcessed: true, status: claim.status,
+        acceptedAmountXAF: Number(claim.acceptedAmountXAF || 0),
+        emailSent: Boolean(claim.customerEmailStatus === 'sent'),
+        emailStatus: claim.customerEmailStatus || 'not_sent',
+      };
       const now = admin.firestore.FieldValue.serverTimestamp();
+      const decisionFields = {
+        adminNote, customerEmailSubject: emailSubject, customerMessage: customerEmailBody,
+        customerEmailStatus: 'queued', customerEmailError: null,
+        processedAt: now, processedByUid: req.user.uid,
+        processedByEmail: String(req.user.email || '').toLowerCase(), updatedAt: now,
+      };
       if (decision === 'reject') {
-        transaction.update(claimRef, {
-          status: 'rejected', adminNote, processedAt: now, processedByUid: req.user.uid,
-          processedByEmail: String(req.user.email || '').toLowerCase(), updatedAt: now
-        });
-        return { alreadyProcessed: false, status: 'rejected', credited: false };
+        transaction.update(claimRef, { status: 'rejected', ...decisionFields });
+        return { alreadyProcessed: false, status: 'rejected', credited: false, userEmail: claim.userEmail || null, reference: claim.transactionReference || null };
       }
 
       const userId = String(claim.userId || '').trim();
@@ -8962,12 +8989,12 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
       if (!paymentDoc.exists || !userDoc.exists) { const error = new Error('Le paiement ou le compte client est introuvable.'); error.statusCode = 409; throw error; }
       const payment = paymentDoc.data() || {};
       if (payment.userId !== userId) { const error = new Error('Le propriétaire du paiement ne correspond pas à la réclamation.'); error.statusCode = 409; throw error; }
-      if (payment.status === 'CONFIRMED' || payment.creditedAt) {
-        const error = new Error('Cette recharge a déjà été créditée normalement. Refus de tout second crédit.');
+      if (payment.status === 'CONFIRMED' || payment.creditedAt) { const error = new Error('Cette recharge a déjà été créditée normalement. Refus de tout second crédit.'); error.statusCode = 409; throw error; }
+      const balance = readStoredXafBalance(userDoc.data()?.balance);
+      if (!balance.valid) {
+        const error = new Error('Le solde client n’a pas pu être interprété en FCFA (' + balance.error + '). Aucune modification n’a été effectuée.');
         error.statusCode = 409; throw error;
       }
-      const balance = readStoredXafBalance(userDoc.data()?.balance);
-      if (!balance.valid) { const error = new Error('Le solde client est mal formaté. Corrigez-le avant de valider.'); error.statusCode = 409; throw error; }
       const balanceBefore = balance.value;
       const balanceAfter = balanceBefore + amountXAF;
       if (!Number.isSafeInteger(balanceAfter)) { const error = new Error('Le solde après crédit dépasse la limite autorisée.'); error.statusCode = 400; throw error; }
@@ -8979,13 +9006,8 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
         balanceAfterCredit: balanceAfter, newBalanceAfterCredit: balanceAfter,
         creditSource: 'support_claim', supportClaimId: claimId
       });
-      transaction.update(claimRef, {
-        status: 'approved', acceptedAmountXAF: amountXAF, adminNote,
-        balanceBefore, balanceAfter, processedAt: now, processedByUid: req.user.uid,
-        processedByEmail: String(req.user.email || '').toLowerCase(), updatedAt: now
-      });
-      const logRef = db.collection('adminOperationLogs')
-        .doc('deposit_' + sha256Short('AshTech Pay|' + reference));
+      transaction.update(claimRef, { status: 'approved', acceptedAmountXAF: amountXAF, balanceBefore, balanceAfter, ...decisionFields });
+      const logRef = db.collection('adminOperationLogs').doc('deposit_' + sha256Short('AshTech Pay|' + reference));
       transaction.set(logRef, {
         type: 'deposit_credit', category: 'recharge', action: 'Recharge créditée après réclamation',
         userId, amountXAF, provider: 'AshTech Pay', transactionId: reference, status: 'CONFIRMED',
@@ -8993,20 +9015,40 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
         actorUid: req.user.uid, actorEmail: String(req.user.email || '').toLowerCase(), createdAt: now
       }, { merge: true });
       auditCredit = { userId, reference, balanceBefore, balanceAfter };
-      return { alreadyProcessed: false, status: 'approved', credited: true, acceptedAmountXAF: amountXAF, newBalance: balanceAfter };
+      return { alreadyProcessed: false, status: 'approved', credited: true, acceptedAmountXAF: amountXAF, newBalance: balanceAfter, userEmail: claim.userEmail || null, reference };
     });
 
     if (result.credited && auditCredit) {
       await recordDailyDepositCredit(auditCredit.userId, amountXAF, 'AshTech Pay', auditCredit.reference, auditCredit.balanceBefore, auditCredit.balanceAfter);
       await bumpDailyCounter('deposits').catch(error => console.warn('[Admin finance] Compteur recharge:', error.message));
     }
+    let emailSent = Boolean(result.emailSent);
+    let emailError = null;
+    if (!result.alreadyProcessed) {
+      const emailResult = await sendRechargeClaimDecisionEmail({
+        email: result.userEmail, decision, subject: emailSubject, bodyText: customerEmailBody,
+        adminNote, amountXAF: decision === 'approve' ? amountXAF : 0,
+        newBalance: result.newBalance, reference: result.reference,
+      }).catch(error => ({ success: false, error: error.message || 'Échec de l’envoi du courriel.' }));
+      emailSent = Boolean(emailResult && emailResult.success);
+      emailError = emailSent ? null : String(emailResult && emailResult.error || 'Le fournisseur e-mail n’a pas confirmé l’envoi.');
+      try {
+        await claimRef.set({
+          customerEmailStatus: emailSent ? 'sent' : 'failed',
+          customerEmailId: emailResult && emailResult.id || null,
+          customerEmailError: emailError,
+          customerEmailSentAt: emailSent ? admin.firestore.FieldValue.serverTimestamp() : null,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+      } catch (saveError) {
+        console.warn('[Admin finance] État du courriel de réclamation non enregistré:', saveError.message);
+      }
+    }
     res.set('Cache-Control', 'no-store, private');
-    return res.json({ success: true, ...result });
+    return res.json({ success: true, ...result, emailSent, emailError });
   } catch (error) {
     console.error('[Admin finance] Décision réclamation:', error.message);
-    return res.status(error.statusCode || 500).json({
-      success: false, error: error.statusCode ? error.message : 'Impossible de traiter cette réclamation.'
-    });
+    return res.status(error.statusCode || 500).json({ success: false, error: error.statusCode ? error.message : 'Impossible de traiter cette réclamation.' });
   }
 });
 
