@@ -703,7 +703,19 @@ textarea.msg-area:focus{border-color:var(--gold)}
         <div><div class="page-title">Réclamations de paiement</div><div class="page-subtitle">Preuves client · validation et crédit sécurisé</div></div>
         <div class="top-actions"><button class="btn btn-outline" onclick="loadRechargeClaims()"><i class="fas fa-sync-alt"></i> Actualiser</button></div>
       </div>
-      <section class="section" style="padding-top:0;"><div id="rechargeClaimsList"><div class="loading">Ouvrez cette vue pour charger les réclamations.</div></div></section>
+      <section class="section" style="padding-top:0;">
+        <div class="filter-bar" style="margin-bottom:18px;">
+          <div class="filter-group"><label for="rechargeClaimsStatusFilter">Statut</label>
+            <select id="rechargeClaimsStatusFilter" onchange="renderRechargeClaims()">
+              <option value="all">Toutes les réclamations</option><option value="pending">En attente</option>
+              <option value="security">Vérification sécurité</option><option value="approved">Validées</option>
+              <option value="rejected">Refusées</option><option value="processed">Déjà traitées</option><option value="other">Autres statuts</option>
+            </select>
+          </div>
+          <span id="rechargeClaimsCount" style="font-size:.76rem;color:var(--text-muted);"></span>
+        </div>
+        <div id="rechargeClaimsList"><div class="loading">Ouvrez cette vue pour charger les réclamations.</div></div>
+      </section>
     </div>
 
 <div id="view-customers" class="view" style="display:none;">
@@ -1634,52 +1646,53 @@ async function sendAvailabilityEmailCampaign(){
 }
 
 
-async function loadRechargeClaims(){
- const container=document.getElementById('rechargeClaimsList');
- if(!container)return;
- container.innerHTML='<div class="loading">Chargement des réclamations…</div>';
- try{
-  const data=await fetchAdmin('/finance/recharge-claims');
-  const claims=Array.isArray(data.claims)?data.claims:[];
-  if(!claims.length){container.innerHTML='<div class="loading">Aucune réclamation reçue.</div>';return;}
-  container.innerHTML=claims.map(claim=>{
-   const id=String(claim.id||'');
-   const status=String(claim.status||'pending').toLowerCase();
-   const pending=!['approved','accepted','credited','rejected','declined','denied'].includes(status);
-   const currency=String(claim.requestedCurrency||'').toUpperCase();
-   const defaultAmount=(currency==='XAF'||currency==='XOF'||!currency)?String(Math.round(Number(claim.requestedAmount||0))):'';
-   const images=(claim.screenshots||[]).slice(0,2).map((url,index)=>
-    '<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer" title="Ouvrir la preuve '+(index+1)+' en taille réelle" style="display:inline-block;margin:8px 10px 0 0;"><img src="'+esc(url)+'" alt="Preuve '+(index+1)+'" style="width:160px;height:125px;object-fit:contain;background:#080e17;border-radius:9px;border:1px solid var(--border);"></a>'
-   ).join('');
-   const customerButton=claim.userId
-    ?'<button class="btn btn-outline btn-sm" type="button" onclick="openCustomerDetail(\''+escAttr(claim.userId)+'\')"><i class="fas fa-user"></i> Fiche client</button>'
-    :'';
-   const actionButtons=pending
-    ?'<button class="btn btn-outline btn-sm" type="button" onclick="decideRechargeClaim(\''+escAttr(id)+'\',\'reject\')"><i class="fas fa-times"></i> Refuser</button>'
-     +'<button class="btn btn-primary btn-sm" type="button" onclick="decideRechargeClaim(\''+escAttr(id)+'\',\'approve\')"><i class="fas fa-check"></i> Valider et créditer</button>'
-     +'<button class="btn btn-outline btn-sm" type="button" onclick="openRechargeClaimEmailOnly(\''+escAttr(id)+'\')"><i class="fas fa-envelope"></i> E-mail seul</button>'
-    :'<button class="btn btn-outline btn-sm" type="button" onclick="openRechargeClaimEmailOnly(\''+escAttr(id)+'\')"><i class="fas fa-envelope"></i> Envoyer un e-mail</button>';
-   const accepted=status==='approved'||status==='accepted'||status==='credited';
-   return '<article data-claim-card="'+esc(id)+'" data-claim-email="'+esc(claim.userEmail||'')+'" data-claim-name="'+esc(claim.userName||'Client')+'" data-claim-reference="'+esc(claim.transactionReference||'')+'" data-claim-userid="'+esc(claim.userId||'')+'" style="padding:18px;margin:0 0 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);">'
-    +'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;"><div><strong>'+esc(claim.userName||'Client')+'</strong><div style="font-size:.8rem;color:var(--text-muted);margin-top:4px;">'+esc(claim.userEmail||claim.userId||'E-mail non renseigné')+' · '+esc(claim.countryName||'')+'</div></div>'
-    +'<span class="badge '+(pending?'badge-pending':accepted?'badge-success':'badge-failed')+'">'+esc(accepted?'Acceptée':status==='rejected'||status==='declined'||status==='denied'?'Refusée':'En attente')+'</span></div>'
-    +'<div style="display:flex;gap:18px;flex-wrap:wrap;font-size:.82rem;margin-top:12px;"><span><strong>Référence :</strong> '+esc(claim.transactionReference||'—')+'</span>'
-    +'<span><strong>Montant demandé :</strong> '+Number(claim.requestedAmount||0).toLocaleString('fr-FR')+' '+esc(currency)+'</span><span><strong>Statut AshTech :</strong> '+esc(claim.providerStatus||'—')+'</span></div>'
-    +(claim.createdAt?'<div style="font-size:.74rem;color:var(--text-muted);margin-top:7px;">Reçue le '+esc(claim.createdAt)+'</div>':'<div style="font-size:.74rem;color:var(--text-muted);margin-top:7px;">Ancienne réclamation — date non enregistrée</div>')
-    +(claim.message?'<p style="white-space:pre-wrap;line-height:1.5;margin:12px 0 0;font-size:.84rem;">'+esc(claim.message)+'</p>':'')
-    +'<div style="margin-top:8px;">'+images+'</div>'
-    +(pending
-      ?'<div style="display:grid;grid-template-columns:minmax(160px,220px) minmax(180px,1fr);gap:10px;margin-top:16px;">'
-       +'<label style="font-size:.78rem;color:var(--text-muted);">Montant à créditer en FCFA<input id="claim-amount-'+esc(id)+'" class="modal-select" type="number" min="1" step="1" inputmode="numeric" value="'+esc(defaultAmount)+'" placeholder="Montant accepté" style="margin-top:5px;font-size:16px;"></label>'
-       +'<label style="font-size:.78rem;color:var(--text-muted);">Note / motif<textarea id="claim-note-'+esc(id)+'" class="msg-area" rows="2" maxlength="500" placeholder="Obligatoire en cas de refus" style="margin-top:5px;min-height:58px;"></textarea></label></div>'
-      :'<div style="margin-top:12px;font-size:.8rem;color:var(--text-muted);">Décision : '+esc(claim.adminNote||'—')+(claim.acceptedAmountXAF!=null?' · Crédit : '+Number(claim.acceptedAmountXAF).toLocaleString('fr-FR')+' FCFA':'')+(claim.customerEmailStatus?' · E-mail : '+esc(claim.customerEmailStatus):'')+'</div>')
-    +'<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:13px;">'+customerButton+actionButtons+'</div>'
-    +'</article>';
-  }).join('');
- }catch(error){
-  container.innerHTML='<div class="error-msg" style="display:block;">'+esc(error.message||'Erreur de chargement.')+'</div>';
- }
+
+let allRechargeClaims = [];
+function getRechargeClaimStatusGroup(status) {
+ const value=String(status||'pending').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[\s-]+/g,'_');
+ if(['approved','accepted','credited','validated','success','confirmed','processed','completed','treated','resolved','done','closed'].includes(value))return 'approved';
+ if(['rejected','declined','denied','refused','refuse'].includes(value))return 'rejected';
+ if(/security|securite|under_review|in_review|manual_review|verification|verifying|pending_review/.test(value))return 'security';
+ if(['pending','en_attente','waiting','awaiting','submitted','open','new','processing','pending_payment'].includes(value))return 'pending';
+ return 'other';
 }
+function renderRechargeClaims(){
+ const container=document.getElementById('rechargeClaimsList');if(!container)return;
+ const filter=document.getElementById('rechargeClaimsStatusFilter')?.value||'all';
+ const processedCount=allRechargeClaims.filter(c=>['approved','rejected'].includes(getRechargeClaimStatusGroup(c.status))).length;
+ const filtered=allRechargeClaims.filter(c=>{const g=getRechargeClaimStatusGroup(c.status);return filter==='all'||(filter==='processed'?['approved','rejected'].includes(g):g===filter);});
+ const count=document.getElementById('rechargeClaimsCount');if(count)count.textContent=filtered.length+' résultat(s) · '+allRechargeClaims.length+' au total · '+processedCount+' traitée(s)';
+ if(!allRechargeClaims.length){container.innerHTML='<div class="loading">Aucune réclamation reçue.</div>';return;}
+ if(!filtered.length){container.innerHTML='<div class="loading">Aucune réclamation pour ce statut.</div>';return;}
+ container.innerHTML=filtered.map(claim=>{
+  const id=String(claim.id||''),g=getRechargeClaimStatusGroup(claim.status),pending=g==='pending'||g==='security',accepted=g==='approved',rejected=g==='rejected';
+  const label=accepted?'Validée / traitée':rejected?'Refusée':g==='security'?'Vérification sécurité':g==='pending'?'En attente':String(claim.status||'Autre statut');
+  const currency=String(claim.requestedCurrency||'').toUpperCase(),defaultAmount=['XAF','XOF',''].includes(currency)?String(claim.requestedAmount??''):'';
+  const images=(claim.screenshots||[]).slice(0,2).map((url,i)=>'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer" title="Ouvrir la preuve '+(i+1)+'" style="display:inline-block;margin:8px 10px 0 0;"><img src="'+esc(url)+'" alt="Preuve '+(i+1)+'" style="width:160px;height:125px;object-fit:contain;background:#080e17;border-radius:9px;border:1px solid var(--border);"></a>').join('');
+  const customer=claim.userId?'<button class="btn btn-outline btn-sm" type="button" onclick="openCustomerDetail(\''+escAttr(claim.userId)+'\')"><i class="fas fa-user"></i> Fiche client</button>':'';
+  const actions=pending
+   ?'<button class="btn btn-outline btn-sm" type="button" onclick="decideRechargeClaim(\''+escAttr(id)+'\',\'reject\')"><i class="fas fa-times"></i> Refuser</button>'
+    +'<button class="btn btn-primary btn-sm" type="button" onclick="decideRechargeClaim(\''+escAttr(id)+'\',\'approve\')"><i class="fas fa-check"></i> Valider et créditer</button>'
+    +'<button class="btn btn-outline btn-sm" type="button" onclick="openRechargeClaimEmailOnly(\''+escAttr(id)+'\')"><i class="fas fa-envelope"></i> E-mail seul</button>'
+   :accepted?'<button class="btn btn-outline btn-sm" type="button" onclick="openRechargeClaimEmailOnly(\''+escAttr(id)+'\')"><i class="fas fa-envelope"></i> Renvoyer la confirmation</button>':'';
+  const externalNote=claim.externalCreditConfirmed?'<div style="margin-top:8px;font-size:.74rem;color:var(--gold);"><i class="fas fa-circle-info"></i> Crédit confirmé en dehors de cette action ; aucun solde n’a été modifié ici.</div>':'';
+  return '<article data-claim-card="'+esc(id)+'" data-claim-email="'+esc(claim.userEmail||'')+'" data-claim-name="'+esc(claim.userName||'Client')+'" data-claim-reference="'+esc(claim.transactionReference||'')+'" data-claim-userid="'+esc(claim.userId||'')+'" data-claim-accepted-amount="'+esc(claim.acceptedAmountXAF==null?'':claim.acceptedAmountXAF)+'" data-claim-requested-amount="'+esc(claim.requestedAmount==null?'':claim.requestedAmount)+'" style="padding:18px;margin:0 0 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);">'
+   +'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;"><div><strong>'+esc(claim.userName||'Client')+'</strong><div style="font-size:.8rem;color:var(--text-muted);margin-top:4px;">'+esc(claim.userEmail||claim.userId||'E-mail non renseigné')+' · '+esc(claim.countryName||'')+'</div></div><span class="badge '+(accepted?'badge-delivered':rejected?'badge-rejected':'badge-pending')+'">'+esc(label)+'</span></div>'
+   +'<div style="display:flex;gap:18px;flex-wrap:wrap;font-size:.82rem;margin-top:12px;"><span><strong>Référence :</strong> '+esc(claim.transactionReference||'—')+'</span><span><strong>Montant demandé :</strong> '+Number(claim.requestedAmount||0).toLocaleString('fr-FR')+' '+esc(currency)+'</span><span><strong>Statut AshTech :</strong> '+esc(claim.providerStatus||'—')+'</span></div>'
+   +(claim.createdAt?'<div style="font-size:.74rem;color:var(--text-muted);margin-top:7px;">Reçue le '+esc(claim.createdAt)+'</div>':'<div style="font-size:.74rem;color:var(--text-muted);margin-top:7px;">Ancienne réclamation — date non enregistrée</div>')
+   +(claim.message?'<p style="white-space:pre-wrap;line-height:1.5;margin:12px 0 0;font-size:.84rem;">'+esc(claim.message)+'</p>':'')+'<div style="margin-top:8px;">'+images+'</div>'
+   +(pending?'<div style="display:grid;grid-template-columns:minmax(160px,220px) minmax(180px,1fr);gap:10px;margin-top:16px;"><label style="font-size:.78rem;color:var(--text-muted);">Montant à créditer en FCFA<input id="claim-amount-'+esc(id)+'" class="modal-select" type="text" inputmode="decimal" autocomplete="off" value="'+esc(defaultAmount)+'" placeholder="Ex. 1250,75" style="margin-top:5px;font-size:16px;"></label><label style="font-size:.78rem;color:var(--text-muted);">Note / motif<textarea id="claim-note-'+esc(id)+'" class="msg-area" rows="2" maxlength="500" placeholder="Obligatoire en cas de refus" style="margin-top:5px;min-height:58px;"></textarea></label></div>'
+    :'<div style="margin-top:12px;font-size:.8rem;color:var(--text-muted);">Décision : '+esc(claim.adminNote||'—')+(claim.acceptedAmountXAF!=null?' · Crédit : '+Number(claim.acceptedAmountXAF).toLocaleString('fr-FR')+' FCFA':'')+(claim.customerEmailStatus?' · E-mail : '+esc(claim.customerEmailStatus):'')+'</div>')
+   +externalNote+'<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:13px;">'+customer+actions+'</div></article>';
+ }).join('');
+}
+async function loadRechargeClaims(){
+ const container=document.getElementById('rechargeClaimsList');if(!container)return;
+ container.innerHTML='<div class="loading">Chargement des réclamations…</div>';
+ try{const d=await fetchAdmin('/finance/recharge-claims');allRechargeClaims=Array.isArray(d.claims)?d.claims:[];renderRechargeClaims();}
+ catch(error){container.innerHTML='<div class="error-msg" style="display:block;">'+esc(error.message||'Erreur de chargement.')+'</div>';}
+}
+
 let pendingRechargeClaimDecision = null;
 
 function ensureRechargeClaimEmailModal(){
