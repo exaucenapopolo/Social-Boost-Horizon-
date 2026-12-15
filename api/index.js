@@ -9052,6 +9052,95 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
   }
 });
 
+// Compteurs des éléments créés depuis la dernière consultation de chaque section admin.
+adminRouter.get('/activity-badges', async (req, res) => {
+  const nowMs = Date.now();
+  const localNow = new Date(nowMs + 60 * 60 * 1000);
+  const todayStartMs = Date.UTC(
+    localNow.getUTCFullYear(),
+    localNow.getUTCMonth(),
+    localNow.getUTCDate()
+  ) - 60 * 60 * 1000;
+
+  const sinceBySection = {};
+  for (const section of ['finances','orders','deposits','claims','customers','stores','gifts']) {
+    const supplied = Number(req.query['since_' + section]);
+    sinceBySection[section] = Number.isFinite(supplied) && supplied > 0
+      ? Math.min(supplied, nowMs)
+      : todayStartMs;
+  }
+
+  async function countCollectionSince(collectionName, sinceMs) {
+    try {
+      const dateField = await detectDateField(collectionName);
+      const dateTypes = await getCollectionDateTypes(collectionName, dateField);
+      const queries = buildDateRangeQueries(
+        db.collection(collectionName),
+        dateField,
+        new Date(sinceMs),
+        new Date(nowMs),
+        dateTypes
+      );
+
+      const counts = await Promise.all(queries.map(async ({ query }) => {
+        try {
+          const aggregate = await query.count().get();
+          return Number(aggregate.data()?.count || 0);
+        } catch (aggregateError) {
+          // Repli pour les environnements Firestore qui ne supportent pas count().
+          const snapshot = await query.get();
+          return snapshot.size || 0;
+        }
+      }));
+      return counts.reduce((total, count) => total + count, 0);
+    } catch (error) {
+      console.warn('[Admin activity badges] ' + collectionName + ':', error.message);
+      return 0;
+    }
+  }
+
+  async function countCollectionsSince(collectionNames, sinceMs) {
+    const counts = await Promise.all(
+      [...new Set(collectionNames)].map(name => countCollectionSince(name, sinceMs))
+    );
+    return counts.reduce((total, count) => total + count, 0);
+  }
+
+  try {
+    const depositCollections = [...PAYMENT_COLLECTIONS, 'ashtechpayTransactions'];
+    const [
+      finances,
+      orders,
+      deposits,
+      claims,
+      customers,
+      stores,
+      gifts,
+    ] = await Promise.all([
+      countCollectionSince('adminOperationLogs', sinceBySection.finances),
+      countCollectionsSince(ADMIN_ORDER_COLLECTIONS, sinceBySection.orders),
+      countCollectionsSince(depositCollections, sinceBySection.deposits),
+      countCollectionSince('ashtechpayRechargeClaims', sinceBySection.claims),
+      countCollectionSince('users', sinceBySection.customers),
+      countCollectionSince('stores', sinceBySection.stores),
+      countCollectionSince('welcomeGiftClaims', sinceBySection.gifts),
+    ]);
+
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.json({
+      success: true,
+      counts: { finances, orders, deposits, claims, customers, stores, gifts },
+      serverTime: nowMs,
+    });
+  } catch (error) {
+    console.error('[Admin activity badges] Compteurs indisponibles:', error.message);
+    return res.status(500).json({
+      success: false,
+      error: 'Impossible de charger les nouveaux éléments du menu.',
+    });
+  }
+});
+
 adminRouter.get('/finance/users/:userId/audit',async(req,res)=>{
  const userId=String(req.params.userId||'').trim();
  if(!userId)return res.status(400).json({success:false,error:'Utilisateur invalide.'});

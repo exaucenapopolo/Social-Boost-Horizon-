@@ -360,16 +360,16 @@ textarea.msg-area:focus{border-color:var(--gold)}
     <nav class="sidebar-nav">
       <div class="nav-section">Vue d'ensemble</div>
       <button class="nav-item active" data-view="overview" onclick="switchView('overview')"><i class="fas fa-chart-pie"></i> Vue d'ensemble</button>
-      <button class="nav-item" data-view="finances" onclick="switchView('finances')"><i class="fas fa-chart-line"></i> Finances & marges</button>
-      <button class="nav-item" data-view="orders" onclick="switchView('orders')"><i class="fas fa-cart-shopping"></i> Commandes</button>
-      <button class="nav-item" data-view="deposits" onclick="switchView('deposits')"><i class="fas fa-money-bill-transfer"></i> Recharges</button>
-      <button class="nav-item" data-view="claims" onclick="switchView('claims')"><i class="fas fa-headset"></i> Réclamations</button>
-      <button class="nav-item" data-view="customers" onclick="switchView('customers')"><i class="fas fa-users"></i> Clients</button>
-      <button class="nav-item" data-view="stores" onclick="switchView('stores')"><i class="fas fa-store"></i> Boutiques</button>
+      <button class="nav-item" data-view="finances" onclick="switchView('finances')"><i class="fas fa-chart-line"></i> Finances & marges <span class="badge-count" id="navFinancesCount" title="Nouvelles opérations non consultées" style="display:none;">0</span></button>
+      <button class="nav-item" data-view="orders" onclick="switchView('orders')"><i class="fas fa-cart-shopping"></i> Commandes <span class="badge-count" id="navOrdersCount" title="Nouvelles commandes non consultées" style="display:none;">0</span></button>
+      <button class="nav-item" data-view="deposits" onclick="switchView('deposits')"><i class="fas fa-money-bill-transfer"></i> Recharges <span class="badge-count" id="navDepositsCount" title="Nouvelles recharges non consultées" style="display:none;">0</span></button>
+      <button class="nav-item" data-view="claims" onclick="switchView('claims')"><i class="fas fa-headset"></i> Réclamations <span class="badge-count" id="navClaimsCount" title="Nouvelles réclamations non consultées" style="display:none;">0</span></button>
+      <button class="nav-item" data-view="customers" onclick="switchView('customers')"><i class="fas fa-users"></i> Clients <span class="badge-count" id="navCustomersCount" title="Nouveaux clients non consultés" style="display:none;">0</span></button>
+      <button class="nav-item" data-view="stores" onclick="switchView('stores')"><i class="fas fa-store"></i> Boutiques <span class="badge-count" id="navStoresCount" title="Nouvelles boutiques non consultées" style="display:none;">0</span></button>
       <button class="nav-item" data-view="services" onclick="switchView('services')"><i class="fas fa-layer-group"></i> Services & Prix</button>
       <div class="nav-section">Gestion</div>
       <button class="nav-item" data-view="availability" onclick="switchView('availability')"><i class="fas fa-toggle-on"></i> Disponibilité & maintenance</button>
-      <button class="nav-item" data-view="gifts" onclick="switchView('gifts')"><i class="fas fa-gift"></i> Cadeaux <span class="badge-count" id="navGiftCount" style="display:none;">0</span><span class="badge-late" id="navGiftLateCount" title="En retard (+24h)">0</span></button>
+      <button class="nav-item" data-view="gifts" onclick="switchView('gifts')"><i class="fas fa-gift"></i> Cadeaux <span class="badge-count" id="navGiftCount" title="Nouveaux cadeaux non consultés" style="display:none;">0</span><span class="badge-late" id="navGiftLateCount" title="En retard (+24h)">0</span></button>
     </nav>
     <div class="sidebar-footer">
       <button class="btn-logout" onclick="logout()"><i class="fas fa-lock"></i> Verrouiller</button>
@@ -1044,6 +1044,34 @@ textarea.msg-area:focus{border-color:var(--gold)}
   </div>
 </div>
 
+<div id="customerBalanceModal" class="modal-overlay" style="z-index:10050;" aria-hidden="true" onclick="if(event.target===this)closeCustomerBalanceEditor()">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="customerBalanceModalTitle" style="max-width:540px;max-height:88vh;overflow-y:auto;" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <h3 id="customerBalanceModalTitle"><i class="fas fa-coins"></i> Ajustement administratif</h3>
+      <button class="modal-close" type="button" aria-label="Fermer" onclick="closeCustomerBalanceEditor()">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:.8rem;color:var(--text-muted);line-height:1.55;margin:0 0 16px;">Choisissez l’opération, saisissez le montant en FCFA et indiquez le motif. Le solde du client ne sera modifié qu’après confirmation.</p>
+      <label class="preview-label" for="customerBalanceOperation">Opération</label>
+      <select id="customerBalanceOperation" class="modal-select" onchange="updateCustomerBalanceAmountLabel()">
+        <option value="add">Augmenter le solde</option>
+        <option value="subtract">Diminuer le solde</option>
+        <option value="set">Définir un nouveau solde</option>
+      </select>
+      <label class="preview-label" for="customerBalanceAmount" style="margin-top:14px;" id="customerBalanceAmountLabel">Montant à ajouter (FCFA)</label>
+      <input id="customerBalanceAmount" class="modal-select" type="number" min="0" step="1" inputmode="numeric" placeholder="Saisissez un montant entier" style="font-size:1rem;min-height:46px;">
+      <label class="preview-label" for="customerBalanceReason" style="margin-top:14px;">Motif obligatoire — visible par le client</label>
+      <textarea id="customerBalanceReason" class="msg-area" rows="4" maxlength="500" placeholder="Expliquez clairement la raison de cet ajustement…" style="min-height:110px;"></textarea>
+      <p style="font-size:.7rem;color:var(--text-dim);margin:10px 0 0;line-height:1.5;">L’ajustement et son journal sont enregistrés dans une seule transaction. Une même demande ne peut pas être appliquée deux fois.</p>
+      <div id="customerBalanceError" class="error-msg" style="display:none;margin-top:12px;"></div>
+    </div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+      <button class="btn btn-outline" type="button" onclick="closeCustomerBalanceEditor()">Annuler</button>
+      <button class="btn btn-primary" type="button" id="customerBalanceSubmit" onclick="submitCustomerBalanceChange()"><i class="fas fa-check"></i> Enregistrer l’ajustement</button>
+    </div>
+  </div>
+</div>
+
 <div id="objectivesModal" class="modal-overlay" onclick="if(event.target===this)closeObjectivesModal()">
   <div class="modal" style="max-width:600px;">
     <div class="modal-header"><h3><i class="fas fa-bullseye"></i> Définir mes objectifs</h3><button class="modal-close" onclick="closeObjectivesModal()">&times;</button></div>
@@ -1302,12 +1330,69 @@ async function unlock(){
 }
 function logout(){if(autoRefreshInterval){clearInterval(autoRefreshInterval);autoRefreshInterval=null;}sessionStorage.removeItem('sbh_admin_token');clearFinancialsCache();clearCustStatsCache();token=null;location.reload();}
 
-function updateGiftBadges(pendingCount,lateCount){
-  const b=document.getElementById('navGiftCount'),l=document.getElementById('navGiftLateCount');
-  if(b){const n=Number(pendingCount||0);if(n>0){b.textContent=n;b.style.display='inline-block';}else b.style.display='none';}
-  if(l){const n=Number(lateCount||0);if(n>0){l.textContent=n;l.style.display='inline-block';}else l.style.display='none';}
+const ADMIN_ACTIVITY_SECTIONS=['finances','orders','deposits','claims','customers','stores','gifts'];
+const ADMIN_ACTIVITY_BADGES={finances:'navFinancesCount',orders:'navOrdersCount',deposits:'navDepositsCount',claims:'navClaimsCount',customers:'navCustomersCount',stores:'navStoresCount',gifts:'navGiftCount'};
+const ADMIN_ACTIVITY_SEEN_PREFIX='sbh_admin_activity_seen_v1_';
+let lastActivityBadgesRefreshAt=0;
+let activityBadgesRefreshPromise=null;
+
+function adminActivitySeenKey(view){return ADMIN_ACTIVITY_SEEN_PREFIX+view;}
+function getAdminActivitySeenAt(view){
+ try{
+  const value=Number(localStorage.getItem(adminActivitySeenKey(view))||0);
+  return Number.isFinite(value)&&value>0?value:0;
+ }catch(_){return 0;}
 }
-function decrementGiftBadge(by){const b=document.getElementById('navGiftCount');if(!b)return;const cur=Number(b.textContent||0);const nw=Math.max(0,cur-(by||1));if(nw>0){b.textContent=nw;b.style.display='inline-block';}else b.style.display='none';}
+function initializeAdminActivitySeen(){
+ const today=new Date();today.setHours(0,0,0,0);
+ ADMIN_ACTIVITY_SECTIONS.forEach(view=>{
+  try{if(!localStorage.getItem(adminActivitySeenKey(view)))localStorage.setItem(adminActivitySeenKey(view),String(today.getTime()));}catch(_){}
+ });
+}
+function setAdminActivityBadge(view,count){
+ const id=ADMIN_ACTIVITY_BADGES[view],badge=id?document.getElementById(id):null;
+ if(!badge)return;
+ const value=Math.max(0,Number(count)||0);
+ if(value>0){badge.textContent=value>99?'99+':String(value);badge.style.display='inline-block';}
+ else{badge.textContent='0';badge.style.display='none';}
+}
+function markAdminSectionViewed(view){
+ if(!ADMIN_ACTIVITY_SECTIONS.includes(view))return;
+ const now=Date.now();
+ try{localStorage.setItem(adminActivitySeenKey(view),String(now));}catch(_){}
+ setAdminActivityBadge(view,0);
+ lastActivityBadgesRefreshAt=0;
+ refreshAdminActivityBadges(true).catch(error=>console.warn('Compteurs navigation:',error.message));
+}
+async function refreshAdminActivityBadges(force){
+ if(!token)return;
+ if(activityBadgesRefreshPromise)return activityBadgesRefreshPromise;
+ if(!force&&Date.now()-lastActivityBadgesRefreshAt<30000)return;
+ const seen={},params=new URLSearchParams();
+ ADMIN_ACTIVITY_SECTIONS.forEach(view=>{
+  seen[view]=getAdminActivitySeenAt(view);
+  params.set('since_'+view,String(seen[view]));
+ });
+ activityBadgesRefreshPromise=(async()=>{
+  try{
+   const data=await fetchAdmin('/activity-badges?'+params.toString());
+   const counts=data.counts||{};
+   ADMIN_ACTIVITY_SECTIONS.forEach(view=>{
+    if(getAdminActivitySeenAt(view)===seen[view])setAdminActivityBadge(view,counts[view]||0);
+   });
+   lastActivityBadgesRefreshAt=Date.now();
+  }finally{activityBadgesRefreshPromise=null;}
+ })();
+ return activityBadgesRefreshPromise;
+}
+function updateGiftBadges(_pendingCount,lateCount){
+ const badge=document.getElementById('navGiftLateCount');
+ if(!badge)return;
+ const count=Math.max(0,Number(lateCount)||0);
+ if(count>0){badge.textContent=count>99?'99+':String(count);badge.style.display='inline-block';}
+ else{badge.textContent='0';badge.style.display='none';}
+}
+function decrementGiftBadge(){refreshAdminActivityBadges(true).catch(()=>{});}
 
 
 let availabilityLoaded = false;
@@ -1686,6 +1771,7 @@ async function submitRechargeClaimDecisionEmail(){
 }
 
 function switchView(view){
+  markAdminSectionViewed(view);
   document.querySelectorAll('.view').forEach(v=>v.style.display='none');
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
   const el=document.getElementById('view-'+view);if(el)el.style.display='block';
@@ -1746,6 +1832,7 @@ function startAutoRefresh(){
     if(document.getElementById('app')?.style.display!=='block')return;
     if(document.querySelector('.modal-overlay.active'))return;
     const activeView=document.querySelector('.nav-item.active')?.dataset?.view;
+    if(Date.now()-lastActivityBadgesRefreshAt>30000){refreshAdminActivityBadges().catch(e=>console.warn('Compteurs navigation:',e.message));}
     if(Date.now()-lastBadgesUpdateAt>BADGES_TTL_MS){
       try{if(activeView==='overview'&&overviewPeriod==='today'){const d=await fetchAdmin('/overview');lastOverviewRawData=d.data||{};renderOverviewData(lastOverviewRawData);overviewLoadedAt=Date.now();updateGiftBadges(d.data?.giftsPending,d.data?.giftsLate);lastBadgesUpdateAt=Date.now();}}catch(e){console.warn('Auto-refresh badges:',e.message);}
     }
@@ -2968,13 +3055,8 @@ function renderCustomerFinanceAudit(audit){
  const latestAmount=last?(last.creditedAmountXAF==null?last.requestedAmount:last.creditedAmountXAF):null;
  return '<section id="customerFinancePanel" style="margin:20px 0;padding:16px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);">'
   +balanceWarning
-  +'<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;"><div><div class="cd-section-label" style="margin:0;"><i class="fas fa-scale-balanced"></i> Suivi du solde & des recharges</div><div style="font-size:.72rem;color:var(--text-muted);margin-top:4px;">Solde actuel : <strong class="customer-finance-current-balance" style="color:var(--gold);>'+(audit.user&&audit.user.balanceIssue?'À vérifier':Number(audit.user&&audit.user.balance||0).toLocaleString('fr-FR')+' FCFA')+'</strong></div></div><button type="button" class="btn btn-gold btn-sm" onclick="toggleCustomerBalanceEditor()"><i class="fas fa-coins"></i> Modifier le solde</button></div>'
-  +'<div id="customerBalanceEditor" style="display:none;padding:14px;border:1px solid rgba(251,191,36,.24);border-radius:7px;margin-bottom:16px;"><div style="font-weight:700;margin-bottom:10px;">Ajustement administratif</div>'
-  +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;"><label style="font-size:.76rem;color:var(--text-muted);">Opération<select id="customerBalanceOperation" class="modal-select" style="margin-top:5px;"><option value="add">Augmenter le solde</option><option value="subtract">Diminuer le solde</option><option value="set">Définir un nouveau solde</option></select></label>'
-  +'<label style="font-size:.76rem;color:var(--text-muted);">Montant en FCFA<input id="customerBalanceAmount" class="modal-select" type="number" min="0" step="1" inputmode="numeric" placeholder="Montant / nouveau solde" style="margin-top:5px;"></label></div>'
-  +'<label style="display:block;font-size:.76rem;color:var(--text-muted);margin-top:10px;">Motif obligatoire — visible par le client<textarea id="customerBalanceReason" class="msg-area" rows="3" maxlength="500" placeholder="Expliquez la raison de cet ajustement..." style="margin-top:5px;min-height:74px;"></textarea></label>'
-  +'<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:10px;"><button type="button" class="btn btn-outline btn-sm" onclick="toggleCustomerBalanceEditor(false)">Annuler</button><button type="button" class="btn btn-primary btn-sm" id="customerBalanceSubmit" onclick="submitCustomerBalanceChange()"><i class="fas fa-check"></i> Enregistrer l’ajustement</button></div>'
-  +'<p style="font-size:.7rem;color:var(--text-dim);margin:9px 0 0;">Le solde et son journal sont écrits dans une seule transaction. Une même demande ne peut pas être appliquée deux fois.</p></div>'
+  +'<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;"><div><div class="cd-section-label" style="margin:0;"><i class="fas fa-scale-balanced"></i> Suivi du solde & des recharges</div><div style="font-size:.72rem;color:var(--text-muted);margin-top:4px;">Solde actuel : <strong class="customer-finance-current-balance" style="color:var(--gold);">'+(audit.user&&audit.user.balanceIssue?'À vérifier':Number(audit.user&&audit.user.balance||0).toLocaleString('fr-FR')+' FCFA')+'</strong></div></div><button type="button" class="btn btn-gold btn-sm" onclick="openCustomerBalanceEditor(\''+(audit.user&&audit.user.balanceIssue?'set':'add')+'\')"><i class="fas fa-coins"></i> Modifier le solde</button></div>'
+  +'<p style="font-size:.72rem;color:var(--text-dim);margin:-4px 0 16px;">Les ajustements administratifs disposent d’une fenêtre dédiée pour éviter toute fermeture involontaire pendant la saisie.</p>'
   +'<div class="cd-section-label"><i class="fas fa-circle-info"></i> Dernière recharge repérée</div><div class="cd-metrics">'
   +'<div class="cd-metric"><div class="cd-metric-label">Montant</div><div class="cd-metric-value">'+(latestAmount==null?'—':Number(latestAmount).toLocaleString('fr-FR'))+'<span class="unit">FCFA</span></div></div>'
   +'<div class="cd-metric"><div class="cd-metric-label">Fournisseur / statut</div><div class="cd-metric-value" style="font-size:.9rem;">'+(last?esc(last.provider)+'<br>'+financeBadge(last.status,last.isCredited):'Aucune recharge')+'</div></div>'
@@ -2991,12 +3073,35 @@ function createCustomerBalanceRequestId(){
  if(window.crypto&&typeof window.crypto.randomUUID==='function')return window.crypto.randomUUID();
  return 'admin-'+Date.now()+'-'+Math.random().toString(36).slice(2);
 }
-function toggleCustomerBalanceEditor(force){
- const editor=document.getElementById('customerBalanceEditor');
- if(!editor)return;
- const open=typeof force==='boolean'?force:editor.style.display==='none';
- editor.style.display=open?'block':'none';
- if(open&&!customerBalanceRequestId)customerBalanceRequestId=createCustomerBalanceRequestId();
+function updateCustomerBalanceAmountLabel(){
+ const operation=document.getElementById('customerBalanceOperation')?.value||'add';
+ const label=document.getElementById('customerBalanceAmountLabel');
+ const input=document.getElementById('customerBalanceAmount');
+ if(label)label.textContent=operation==='set'?'Nouveau solde souhaité (FCFA)':operation==='subtract'?'Montant à retirer (FCFA)':'Montant à ajouter (FCFA)';
+ if(input)input.placeholder=operation==='set'?'Saisissez le nouveau solde':'Saisissez un montant entier';
+}
+function openCustomerBalanceEditor(preferredOperation){
+ if(!activeFinanceCustomerId)return showToast('Ouvrez d’abord la fiche du client concerné.');
+ const modal=document.getElementById('customerBalanceModal');
+ if(!modal)return showError('La fenêtre de modification du solde est indisponible.');
+ const operation=document.getElementById('customerBalanceOperation');
+ const amount=document.getElementById('customerBalanceAmount');
+ const reason=document.getElementById('customerBalanceReason');
+ const error=document.getElementById('customerBalanceError');
+ if(operation)operation.value=['add','subtract','set'].includes(preferredOperation)?preferredOperation:'add';
+ if(amount)amount.value='';
+ if(reason)reason.value='';
+ if(error){error.style.display='none';error.textContent='';}
+ customerBalanceRequestId=createCustomerBalanceRequestId();
+ updateCustomerBalanceAmountLabel();
+ modal.classList.add('active');
+ modal.setAttribute('aria-hidden','false');
+}
+function closeCustomerBalanceEditor(force){
+ if(customerBalanceSaving&&!force)return;
+ const modal=document.getElementById('customerBalanceModal');
+ if(modal){modal.classList.remove('active');modal.setAttribute('aria-hidden','true');}
+ if(!customerBalanceSaving)customerBalanceRequestId=null;
 }
 async function refreshCustomerFinanceAudit(userId){
  const panel=document.getElementById('customerFinancePanel');
@@ -3011,28 +3116,40 @@ async function submitCustomerBalanceChange(){
  const operation=document.getElementById('customerBalanceOperation')?.value||'add';
  const amount=Number(document.getElementById('customerBalanceAmount')?.value);
  const reason=(document.getElementById('customerBalanceReason')?.value||'').trim();
- if(!userId)return showToast('Aucun client sélectionné.');
- if(!Number.isSafeInteger(amount)||amount<0||amount>100000000||(operation!=='set'&&amount===0))return showToast('Montant invalide : saisissez un nombre entier en FCFA.');
- if(reason.length<3)return showToast('Le motif est obligatoire (3 caractères minimum).');
+ const errorBox=document.getElementById('customerBalanceError');
+ const showFormError=message=>{
+  if(errorBox){errorBox.textContent=message;errorBox.style.display='block';}
+  showError(message);
+ };
+ if(!userId)return showFormError('Aucun client sélectionné.');
+ if(!Number.isSafeInteger(amount)||amount<0||amount>100000000||(operation!=='set'&&amount===0))return showFormError('Montant invalide : saisissez un nombre entier en FCFA.');
+ if(reason.length<3)return showFormError('Le motif est obligatoire (3 caractères minimum).');
  if(!customerBalanceRequestId)customerBalanceRequestId=createCustomerBalanceRequestId();
  const action=operation==='add'?'augmenter':operation==='subtract'?'diminuer':'définir';
- if(!confirm('Confirmer : '+action+' le solde de '+amount.toLocaleString('fr-FR')+' FCFA ?\n\nMotif visible par le client : '+reason))return;
+ const valueLabel=amount.toLocaleString('fr-FR')+' FCFA';
+ if(!confirm('Confirmer : '+action+' le solde de '+valueLabel+' ?\\n\\nMotif visible par le client : '+reason))return;
  customerBalanceSaving=true;
  const button=document.getElementById('customerBalanceSubmit');
  if(button){button.disabled=true;button.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Enregistrement…';}
+ if(errorBox){errorBox.style.display='none';errorBox.textContent='';}
  try{
   const result=await fetchAdmin('/finance/users/'+encodeURIComponent(userId)+'/balance',{
    method:'POST',body:JSON.stringify({amount:amount,operation:operation,reason:reason,requestId:customerBalanceRequestId})
   });
+  const newBalance=Number(result.newBalance);
   customerBalanceRequestId=null;
   const customer=allCustomers.find(function(item){return item.id===userId;});
-  if(customer)customer.balance=Number(result.newBalance||0);
-  showToast('Solde mis à jour : '+Number(result.newBalance||0).toLocaleString('fr-FR')+' FCFA');
+  if(customer)customer.balance=newBalance;
   const balance=document.getElementById('customerDetailBalanceValue');
-  if(balance)balance.textContent=Number(result.newBalance||0).toLocaleString('fr-FR');
+  if(balance)balance.textContent=newBalance.toLocaleString('fr-FR');
+  const financeBalance=document.querySelector('#customerFinancePanel .customer-finance-current-balance');
+  if(financeBalance)financeBalance.textContent=newBalance.toLocaleString('fr-FR')+' FCFA';
+  showToast('Solde mis à jour : '+newBalance.toLocaleString('fr-FR')+' FCFA');
+  customerBalanceSaving=false;
+  closeCustomerBalanceEditor(true);
   await refreshCustomerFinanceAudit(userId);
  }catch(error){
-  showError('Modification du solde : '+error.message);
+  showFormError('Modification du solde : '+(error.message||'Une erreur est survenue.'));
  }finally{
   customerBalanceSaving=false;
   const currentButton=document.getElementById('customerBalanceSubmit');
@@ -3096,7 +3213,7 @@ async function openCustomerDetail(id){
       <div class="table-wrap"><table><thead><tr><th>Date</th><th>Référence</th><th>Service</th><th>Qté</th><th>Payé</th><th>Coût</th><th>Marge</th><th>Statut</th></tr></thead><tbody>${orders||'<tr><td colspan="8" class="loading">Aucune commande.</td></tr>'}</tbody></table></div>`;
   }catch(e){document.getElementById('customerDetailBody').innerHTML=`<p class="error-msg" style="display:block;">${esc(e.message)}</p>`;}
 }
-function closeCustomerModal(){document.getElementById('customerModal').classList.remove('active');activeFinanceCustomerId=null;customerBalanceRequestId=null;}
+function closeCustomerModal(){closeCustomerBalanceEditor(true);document.getElementById('customerModal').classList.remove('active');activeFinanceCustomerId=null;customerBalanceRequestId=null;}
 
 async function loadStores(reset=false){
   if(storesLoading)return;
@@ -3777,7 +3894,7 @@ async function setGiftStatus(id,status){
     g.status=status;if(rejectionReason)g.adminNote=rejectionReason;
     filterGifts();
     if(previousStatus==='pending'&&status!=='pending')decrementGiftBadge(1);
-    if(previousStatus!=='pending'&&status==='pending'){const b=document.getElementById('navGiftCount');if(b){const cur=Number(b.textContent||0);b.textContent=cur+1;b.style.display='inline-block';}}
+    if(previousStatus!=='pending'&&status==='pending'){refreshAdminActivityBadges(true).catch(()=>{});}
     if(status==='delivered'){setTimeout(()=>openGiftEmailModalForStatus(id,'delivered').catch(()=>{}),250);showToast('Livré ✓ Email prêt.');}
     else if(status==='rejected'){setTimeout(()=>openGiftEmailModalForStatus(id,'rejected',rejectionReason).catch(()=>{}),250);showToast('Rejeté ✓ Email prêt.');}
     else{showToast('Réouvert.');}
@@ -4423,7 +4540,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&document.getElementById('objectivesModal').classList.contains('active'))closeObjectivesModal();
 });
 
-async function startAfterLogin(){populateCountryFilters();await loadObjectivesFromServer(true);loadOverview();loadTopUsers();startAutoRefresh();}
+async function startAfterLogin(){initializeAdminActivitySeen();populateCountryFilters();await loadObjectivesFromServer(true);loadOverview();loadTopUsers();refreshAdminActivityBadges(true).catch(e=>console.warn('Compteurs navigation:',e.message));startAutoRefresh();}
 function init(){if(token){document.getElementById('authOverlay').style.display='none';document.getElementById('app').style.display='block';startAfterLogin();}else{document.getElementById('authOverlay').style.display='flex';}}
 init();
 </script>
