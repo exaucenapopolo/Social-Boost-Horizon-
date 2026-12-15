@@ -4099,23 +4099,37 @@ app.get('/api/ashtechpay/history', checkAuth, async (req, res) => {
 
 app.get('/api/ashtechpay/claims', checkAuth, async (req, res) => {
   try {
-    const snapshot = await db.collection('ashtechpayRechargeClaims').where('userId', '==', req.user.uid).limit(100).get();
-    const claims = snapshot.docs.map(doc => {
+    const collection = db.collection('ashtechpayRechargeClaims');
+    const uid = String(req.user.uid || '').trim();
+    const snapshots = await Promise.all([
+      collection.where('userId', '==', uid).limit(100).get(),
+      collection.where('uid', '==', uid).limit(100).get(),
+      collection.where('customerId', '==', uid).limit(100).get(),
+    ]);
+    const docs = new Map();
+    snapshots.forEach(snapshot => snapshot.docs.forEach(doc => docs.set(doc.id, doc)));
+    const claims = [...docs.values()].map(doc => {
       const data = doc.data() || {};
+      const rawStatus = String(data.status || data.decision || 'pending').trim().toLowerCase();
+      const status = ['accepted', 'credited'].includes(rawStatus) ? 'approved'
+        : ['declined', 'denied'].includes(rawStatus) ? 'rejected' : rawStatus || 'pending';
       return {
-        id: doc.id, transactionReference: data.transactionReference || '',
-        status: data.status || 'pending', adminNote: data.adminNote || '',
-        customerEmailSubject: data.customerEmailSubject || '', customerMessage: data.customerMessage || '',
-        customerEmailStatus: data.customerEmailStatus || '',
-        acceptedAmountXAF: data.acceptedAmountXAF == null ? null : Number(data.acceptedAmountXAF),
-        createdAt: financeTimestampIso(data.createdAt), processedAt: financeTimestampIso(data.processedAt),
+        id: doc.id,
+        transactionReference: data.transactionReference || data.reference || data.paymentReference || data.transactionId || data.ashtechTransactionId || '',
+        status, adminNote: data.adminNote || data.decisionNote || data.reason || '',
+        customerEmailSubject: data.customerEmailSubject || '',
+        customerMessage: data.customerMessage || data.emailBody || '',
+        customerEmailStatus: data.customerEmailStatus || data.emailStatus || '',
+        acceptedAmountXAF: data.acceptedAmountXAF == null ? (data.creditedAmountXAF == null ? null : Number(data.creditedAmountXAF)) : Number(data.acceptedAmountXAF),
+        createdAt: financeTimestampIso(data.createdAt || data.created_at || data.submittedAt || data.submitted_at || data.timestamp || data.date),
+        processedAt: financeTimestampIso(data.processedAt || data.updatedAt || data.decidedAt),
       };
     }).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     res.set('Cache-Control', 'no-store, private');
     return res.json({ success: true, claims });
   } catch (error) {
-    console.error('[AshTech Pay] Réclamations utilisateur:', error.message);
-    return res.status(500).json({ success: false, error: 'Impossible de charger vos réclamations.' });
+    console.error('[AshTech Pay] Réclamations utilisateur:', error.stack || error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger vos réclamations : ' + String(error.message || 'erreur Firestore').slice(0, 250) });
   }
 });
 
@@ -8915,30 +8929,77 @@ adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
 
 adminRouter.get('/finance/recharge-claims', async (req, res) => {
   try {
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200);
-    const snapshot = await db.collection('ashtechpayRechargeClaims').orderBy('createdAt', 'desc').limit(limit).get();
-    const claims = snapshot.docs.map(doc => {
-      const data = doc.data() || {};
+    // Sans orderBy(createdAt) : Firestore exclut de ce tri les documents anciens
+    // qui ne possèdent pas ce champ, précisément ceux qu'il faut récupérer ici.
+    const snapshot = await db.collection('ashtechpayRechargeClaims').get();
+    const rawClaims = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() || {} }));
+    const missingProfileIds = [...new Set(rawClaims
+      .filter(({ data }) => !(data.userName || data.customerName || data.name || data.username) || !(data.userEmail || data.email))
+      .map(({ data }) => String(data.userId || data.uid || data.customerId || '').trim())
+      .filter(Boolean))].slice(0, 300);
+    const profiles = new Map();
+    await Promise.all(missingProfileIds.map(async userId => {
+      try {
+        const profile = await db.collection('users').doc(userId).get();
+        if (profile.exists) profiles.set(userId, profile.data() || {});
+      } catch (error) {
+        console.warn('[Admin finance] Profil client de réclamation indisponible:', userId, error.message);
+      }
+    }));
+    const toMillis = value => {
+      if (!value) return 0;
+      if (typeof value.toMillis === 'function') return value.toMillis();
+      if (typeof value.toDate === 'function') return value.toDate().getTime();
+      if (typeof value === 'number') return value < 1000000000000 ? value * 1000 : value;
+      if (typeof value === 'string') { const parsed = Date.parse(value); return Number.isFinite(parsed) ? parsed : 0; }
+      if (typeof value.seconds === 'number') return value.seconds * 1000;
+      return 0;
+    };
+    const claims = rawClaims.map(({ id, data }) => {
+      const userId = String(data.userId || data.uid || data.customerId || '').trim() || null;
+      const profile = userId ? profiles.get(userId) || {} : {};
+      const reference = data.transactionReference || data.reference || data.paymentReference || data.transactionId || data.ashtechTransactionId || '';
+      const rawStatus = String(data.status || data.decision || 'pending').trim().toLowerCase();
+      const status = ['accepted', 'credited'].includes(rawStatus) ? 'approved'
+        : ['declined', 'denied'].includes(rawStatus) ? 'rejected' : rawStatus || 'pending';
+      const createdRaw = data.createdAt || data.created_at || data.submittedAt || data.submitted_at || data.timestamp || data.date || null;
+      const amount = Number(data.requestedAmount ?? data.amount ?? data.amountXAF ?? data.amountFCFA ?? data.montant ?? 0);
       return {
-        id: doc.id, userId: data.userId || null, userName: data.userName || 'Client',
-        userEmail: data.userEmail || null, transactionReference: data.transactionReference || null,
-        providerStatus: data.providerStatus || null, requestedAmount: Number(data.requestedAmount || 0),
-        requestedCurrency: data.requestedCurrency || '', countryName: data.countryName || data.countryCode || '',
-        message: data.message || '', screenshots: Array.isArray(data.screenshots) ? data.screenshots.slice(0, 2) : [],
-        status: data.status || 'pending', adminNote: data.adminNote || '',
-        acceptedAmountXAF: data.acceptedAmountXAF == null ? null : Number(data.acceptedAmountXAF),
-        customerEmailSubject: data.customerEmailSubject || '', customerMessage: data.customerMessage || '',
-        customerEmailStatus: data.customerEmailStatus || '', adminAlertEmailStatus: data.adminAlertEmailStatus || '',
-        createdAt: financeTimestampIso(data.createdAt), processedAt: financeTimestampIso(data.processedAt)
+        id, userId,
+        userName: data.userName || data.customerName || data.name || data.username || profile.displayName || profile.username || profile.name || 'Client',
+        userEmail: data.userEmail || data.email || profile.email || null,
+        transactionReference: String(reference || ''),
+        providerStatus: data.providerStatus || data.paymentStatus || data.statusProvider || null,
+        requestedAmount: Number.isFinite(amount) ? amount : 0,
+        requestedCurrency: String(data.requestedCurrency || data.currency || data.devise || 'XAF').toUpperCase(),
+        countryName: data.countryName || data.country || data.countryCode || '',
+        message: data.message || data.description || '',
+        screenshots: Array.isArray(data.screenshots) ? data.screenshots.slice(0, 2) : Array.isArray(data.proofs) ? data.proofs.slice(0, 2) : [],
+        status,
+        adminNote: data.adminNote || data.decisionNote || data.reason || '',
+        acceptedAmountXAF: data.acceptedAmountXAF == null ? (data.creditedAmountXAF == null ? null : Number(data.creditedAmountXAF)) : Number(data.acceptedAmountXAF),
+        customerEmailSubject: data.customerEmailSubject || '',
+        customerMessage: data.customerMessage || data.emailBody || '',
+        customerEmailStatus: data.customerEmailStatus || data.emailStatus || '',
+        adminAlertEmailStatus: data.adminAlertEmailStatus || '',
+        createdAt: financeTimestampIso(createdRaw),
+        processedAt: financeTimestampIso(data.processedAt || data.updatedAt || data.decidedAt),
+        _createdAtMs: toMillis(createdRaw),
       };
-    });
+    }).sort((a, b) => b._createdAtMs - a._createdAtMs);
+    claims.forEach(claim => { delete claim._createdAtMs; });
     res.set('Cache-Control', 'no-store, private');
     return res.json({ success: true, claims });
   } catch (error) {
-    console.error('[Admin finance] Réclamations AshTech:', error.message);
-    return res.status(500).json({ success: false, error: 'Impossible de charger les réclamations de recharge.' });
+    console.error('[Admin finance] Réclamations AshTech:', error.stack || error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger les réclamations : ' + String(error.message || 'erreur Firestore').slice(0, 300) });
   }
 });
+
+function isValidRechargeClaimDocumentId(value) {
+  const id = String(value || '').trim();
+  return Boolean(id) && id.length <= 500 && id !== '.' && id !== '..' && !id.includes('/') && !id.includes(String.fromCharCode(0));
+}
 
 adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) => {
   const claimId = String(req.params.claimId || '').trim();
@@ -8946,109 +9007,214 @@ adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) 
   const adminNote = String(req.body?.adminNote || '').trim().slice(0, 500);
   const amountXAF = Number(req.body?.amountXAF);
   const emailSubject = String(req.body?.emailSubject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
-  let customerEmailBody = String(req.body?.emailBody || '').trim().slice(0, 8000);
-  const validId = claimId.length === 64 && claimId.split('').every(ch => '0123456789abcdef'.includes(ch.toLowerCase()));
-  if (!validId) return res.status(400).json({ success: false, error: 'Réclamation invalide.' });
+  const customerEmailBody = String(req.body?.emailBody || '').trim().slice(0, 8000);
+  const sendEmail = req.body?.sendEmail === true || (req.body?.sendEmail === undefined && Boolean(emailSubject && customerEmailBody));
+  if (!isValidRechargeClaimDocumentId(claimId)) return res.status(400).json({ success: false, error: 'Identifiant de réclamation invalide.' });
   if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ success: false, error: 'Décision invalide.' });
   if (decision === 'approve' && (!Number.isSafeInteger(amountXAF) || amountXAF <= 0 || amountXAF > 100000000)) return res.status(400).json({ success: false, error: 'Saisissez le montant exact à créditer en FCFA.' });
   if (decision === 'reject' && adminNote.length < 3) return res.status(400).json({ success: false, error: 'Indiquez le motif du refus (3 caractères minimum).' });
-  if (!emailSubject || !customerEmailBody) return res.status(400).json({ success: false, error: 'Préparez l’objet et le message qui seront envoyés au client.' });
-  if (decision === 'reject' && !customerEmailBody.toLocaleLowerCase().includes(adminNote.toLocaleLowerCase())) customerEmailBody += '\n\nMotif du refus : ' + adminNote;
+  if (sendEmail && (!emailSubject || !customerEmailBody)) return res.status(400).json({ success: false, error: 'Renseignez l’objet et le contenu du message avant l’envoi.' });
 
   const claimRef = db.collection('ashtechpayRechargeClaims').doc(claimId);
   let auditCredit = null;
   try {
     const result = await db.runTransaction(async transaction => {
       const claimDoc = await transaction.get(claimRef);
-      if (!claimDoc.exists) { const error = new Error('Réclamation introuvable.'); error.statusCode = 404; throw error; }
+      if (!claimDoc.exists) { const error = new Error('Réclamation introuvable. Actualisez la liste puis réessayez.'); error.statusCode = 404; throw error; }
       const claim = claimDoc.data() || {};
-      if (claim.status !== 'pending') return {
-        alreadyProcessed: true, status: claim.status,
-        acceptedAmountXAF: Number(claim.acceptedAmountXAF || 0),
-        emailSent: Boolean(claim.customerEmailStatus === 'sent'),
-        emailStatus: claim.customerEmailStatus || 'not_sent',
-      };
-      const now = admin.firestore.FieldValue.serverTimestamp();
-      const decisionFields = {
-        adminNote, customerEmailSubject: emailSubject, customerMessage: customerEmailBody,
-        customerEmailStatus: 'queued', customerEmailError: null,
-        processedAt: now, processedByUid: req.user.uid,
-        processedByEmail: String(req.user.email || '').toLowerCase(), updatedAt: now,
-      };
-      if (decision === 'reject') {
-        transaction.update(claimRef, { status: 'rejected', ...decisionFields });
-        return { alreadyProcessed: false, status: 'rejected', credited: false, userEmail: claim.userEmail || null, reference: claim.transactionReference || null };
+      const existingStatus = String(claim.status || claim.decision || 'pending').trim().toLowerCase();
+      if (['approved', 'accepted', 'credited', 'rejected', 'declined', 'denied'].includes(existingStatus)) {
+        return {
+          alreadyProcessed: true, status: existingStatus,
+          acceptedAmountXAF: Number(claim.acceptedAmountXAF || claim.creditedAmountXAF || 0),
+          emailSent: Boolean(claim.customerEmailStatus === 'sent'),
+          emailStatus: claim.customerEmailStatus || 'not_sent',
+        };
       }
 
-      const userId = String(claim.userId || '').trim();
-      const reference = String(claim.transactionReference || '').trim();
-      if (!userId || !reference) { const error = new Error('Compte ou référence de paiement absent de la réclamation.'); error.statusCode = 409; throw error; }
-      const paymentRef = db.collection('ashtechpayTransactions').doc(reference);
+      const userId = String(claim.userId || claim.uid || claim.customerId || '').trim();
+      const userEmail = claim.userEmail || claim.email || null;
+      const reference = String(claim.transactionReference || claim.reference || claim.paymentReference || claim.transactionId || claim.ashtechTransactionId || '').trim();
+      if (decision === 'reject') {
+        const now = admin.firestore.FieldValue.serverTimestamp();
+        transaction.update(claimRef, {
+          status: 'rejected', adminNote,
+          processedAt: now, processedByUid: req.user.uid,
+          processedByEmail: String(req.user.email || '').toLowerCase(),
+          updatedAt: now,
+        });
+        return { alreadyProcessed: false, status: 'rejected', credited: false, userId, userEmail, reference };
+      }
+
+      if (!userId) { const error = new Error('Cette ancienne réclamation ne contient pas l’identifiant du compte client. Ouvrez la fiche client et vérifiez son compte avant de créditer.'); error.statusCode = 409; throw error; }
+      if (!reference || reference.includes('/') || reference.length > 500) { const error = new Error('La référence de paiement est absente ou invalide.'); error.statusCode = 409; throw error; }
       const userRef = db.collection('users').doc(userId);
-      const [paymentDoc, userDoc] = await Promise.all([transaction.get(paymentRef), transaction.get(userRef)]);
-      if (!paymentDoc.exists || !userDoc.exists) { const error = new Error('Le paiement ou le compte client est introuvable.'); error.statusCode = 409; throw error; }
-      const payment = paymentDoc.data() || {};
-      if (payment.userId !== userId) { const error = new Error('Le propriétaire du paiement ne correspond pas à la réclamation.'); error.statusCode = 409; throw error; }
-      if (payment.status === 'CONFIRMED' || payment.creditedAt) { const error = new Error('Cette recharge a déjà été créditée normalement. Refus de tout second crédit.'); error.statusCode = 409; throw error; }
-      const balance = readStoredXafBalance(userDoc.data()?.balance);
+      const paymentRef = db.collection('ashtechpayTransactions').doc(reference);
+      const creditIdentity = crypto.createHash('sha256').update('ashtech-support-credit|' + userId + '|' + reference).digest('hex');
+      const creditMarkerRef = db.collection('ashtechpaySupportCredits').doc(creditIdentity);
+      const logRef = db.collection('adminOperationLogs').doc('deposit_' + sha256Short('AshTech Pay|' + reference));
+      const [userDoc, paymentDoc, creditMarkerDoc, logDoc] = await Promise.all([
+        transaction.get(userRef), transaction.get(paymentRef),
+        transaction.get(creditMarkerRef), transaction.get(logRef),
+      ]);
+      if (!userDoc.exists) { const error = new Error('Le compte client associé à cette réclamation est introuvable.'); error.statusCode = 404; throw error; }
+      if (creditMarkerDoc.exists) {
+        return { alreadyProcessed: true, alreadyCredited: true, status: 'approved', credited: false, userId, userEmail: userEmail || userDoc.data()?.email || null, reference };
+      }
+      const userData = userDoc.data() || {};
+      const payment = paymentDoc.exists ? paymentDoc.data() || {} : {};
+      const paymentOwner = String(payment.userId || payment.uid || payment.userUid || payment.customerId || '').trim();
+      if (paymentDoc.exists && paymentOwner && paymentOwner !== userId) {
+        const error = new Error('La recharge trouvée appartient à un autre compte client. Aucun crédit n’a été effectué.');
+        error.statusCode = 409; throw error;
+      }
+      const paymentStatus = String(payment.status || '').trim().toUpperCase();
+      if (paymentDoc.exists && (paymentStatus === 'CONFIRMED' || payment.creditedAt)) {
+        const error = new Error('Cette référence est déjà marquée comme créditée dans l’historique AshTech. Pour éviter un double crédit, vérifiez le portefeuille du client avant toute autre opération.');
+        error.statusCode = 409; throw error;
+      }
+      const logData = logDoc.exists ? logDoc.data() || {} : {};
+      if (logDoc.exists && String(logData.status || '').toUpperCase() === 'CONFIRMED' && String(logData.userId || '') === userId) {
+        const error = new Error('Une opération de crédit existe déjà pour cette référence. Aucun second crédit ne sera appliqué.');
+        error.statusCode = 409; throw error;
+      }
+      const balance = readStoredXafBalance(userData.balance);
       if (!balance.valid) {
-        const error = new Error('Le solde client n’a pas pu être interprété en FCFA (' + balance.error + '). Aucune modification n’a été effectuée.');
+        const error = new Error('Le solde client n’a pas pu être interprété en FCFA (' + balance.error + '). Corrigez-le depuis la fiche client avant de réessayer.');
         error.statusCode = 409; throw error;
       }
       const balanceBefore = balance.value;
       const balanceAfter = balanceBefore + amountXAF;
       if (!Number.isSafeInteger(balanceAfter)) { const error = new Error('Le solde après crédit dépasse la limite autorisée.'); error.statusCode = 400; throw error; }
-
+      const now = admin.firestore.FieldValue.serverTimestamp();
       transaction.update(userRef, { balance: balanceAfter, updatedAt: now });
-      transaction.update(paymentRef, {
-        status: 'CONFIRMED', creditedAmountXAF: amountXAF,
-        creditedAt: now, dateConfirmed: now, balanceBeforeCredit: balanceBefore,
-        balanceAfterCredit: balanceAfter, newBalanceAfterCredit: balanceAfter,
-        creditSource: 'support_claim', supportClaimId: claimId
+      if (paymentDoc.exists) {
+        transaction.update(paymentRef, {
+          status: 'CONFIRMED', creditedAmountXAF: amountXAF,
+          creditedAt: now, dateConfirmed: now, balanceBeforeCredit: balanceBefore,
+          balanceAfterCredit: balanceAfter, newBalanceAfterCredit: balanceAfter,
+          creditSource: 'support_claim', supportClaimId: claimId,
+        });
+      } else {
+        // Une ancienne référence sans document de transaction peut être créditée après
+        // vérification manuelle de sa preuve par l'administrateur. On recrée l'historique.
+        transaction.set(paymentRef, {
+          reference, userId, provider: 'AshTech Pay',
+          requestedAmount: claim.requestedAmount || amountXAF,
+          requestedCurrency: claim.requestedCurrency || 'XAF',
+          status: 'CONFIRMED', creditedAmountXAF: amountXAF,
+          creditedAt: now, dateConfirmed: now,
+          balanceBeforeCredit: balanceBefore, balanceAfterCredit: balanceAfter,
+          newBalanceAfterCredit: balanceAfter, creditSource: 'support_claim',
+          supportClaimId: claimId, createdAt: claim.createdAt || now, updatedAt: now,
+        });
+      }
+      transaction.set(creditMarkerRef, {
+        claimId, userId, reference, amountXAF, balanceBefore, balanceAfter,
+        actorUid: req.user.uid, actorEmail: String(req.user.email || '').toLowerCase(),
+        createdAt: now,
       });
-      transaction.update(claimRef, { status: 'approved', acceptedAmountXAF: amountXAF, balanceBefore, balanceAfter, ...decisionFields });
-      const logRef = db.collection('adminOperationLogs').doc('deposit_' + sha256Short('AshTech Pay|' + reference));
+      transaction.update(claimRef, {
+        status: 'approved', acceptedAmountXAF: amountXAF, balanceBefore, balanceAfter,
+        adminNote: adminNote || claim.adminNote || '',
+        processedAt: now, processedByUid: req.user.uid,
+        processedByEmail: String(req.user.email || '').toLowerCase(),
+        updatedAt: now,
+      });
       transaction.set(logRef, {
         type: 'deposit_credit', category: 'recharge', action: 'Recharge créditée après réclamation',
         userId, amountXAF, provider: 'AshTech Pay', transactionId: reference, status: 'CONFIRMED',
         balanceBefore, balanceAfter, source: 'ashtechpay-support-claim', supportClaimId: claimId,
-        actorUid: req.user.uid, actorEmail: String(req.user.email || '').toLowerCase(), createdAt: now
+        actorUid: req.user.uid, actorEmail: String(req.user.email || '').toLowerCase(), createdAt: now,
       }, { merge: true });
       auditCredit = { userId, reference, balanceBefore, balanceAfter };
-      return { alreadyProcessed: false, status: 'approved', credited: true, acceptedAmountXAF: amountXAF, newBalance: balanceAfter, userEmail: claim.userEmail || null, reference };
+      return {
+        alreadyProcessed: false, status: 'approved', credited: true,
+        acceptedAmountXAF: amountXAF, newBalance: balanceAfter,
+        userId, userEmail: userEmail || userData.email || null, reference,
+      };
     });
 
     if (result.credited && auditCredit) {
-      await recordDailyDepositCredit(auditCredit.userId, amountXAF, 'AshTech Pay', auditCredit.reference, auditCredit.balanceBefore, auditCredit.balanceAfter);
+      // Le solde est déjà validé ; les agrégats quotidiens ne doivent jamais annuler
+      // le retour de succès d'un crédit réellement enregistré.
+      await recordDailyDepositCredit(auditCredit.userId, amountXAF, 'AshTech Pay', auditCredit.reference, auditCredit.balanceBefore, auditCredit.balanceAfter)
+        .catch(error => console.warn('[Admin finance] Agrégat journalier non actualisé:', error.message));
       await bumpDailyCounter('deposits').catch(error => console.warn('[Admin finance] Compteur recharge:', error.message));
     }
     let emailSent = Boolean(result.emailSent);
     let emailError = null;
-    if (!result.alreadyProcessed) {
+    if (!result.alreadyProcessed && sendEmail) {
+      let recipient = result.userEmail || null;
+      if (!recipient && result.userId) {
+        const userDoc = await db.collection('users').doc(result.userId).get().catch(() => null);
+        recipient = userDoc && userDoc.exists ? (userDoc.data()?.email || null) : null;
+      }
       const emailResult = await sendRechargeClaimDecisionEmail({
-        email: result.userEmail, decision, subject: emailSubject, bodyText: customerEmailBody,
+        email: recipient, decision, subject: emailSubject, bodyText: customerEmailBody,
         adminNote, amountXAF: decision === 'approve' ? amountXAF : 0,
         newBalance: result.newBalance, reference: result.reference,
       }).catch(error => ({ success: false, error: error.message || 'Échec de l’envoi du courriel.' }));
       emailSent = Boolean(emailResult && emailResult.success);
       emailError = emailSent ? null : String(emailResult && emailResult.error || 'Le fournisseur e-mail n’a pas confirmé l’envoi.');
-      try {
-        await claimRef.set({
-          customerEmailStatus: emailSent ? 'sent' : 'failed',
-          customerEmailId: emailResult && emailResult.id || null,
-          customerEmailError: emailError,
-          customerEmailSentAt: emailSent ? admin.firestore.FieldValue.serverTimestamp() : null,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        }, { merge: true });
-      } catch (saveError) {
-        console.warn('[Admin finance] État du courriel de réclamation non enregistré:', saveError.message);
-      }
+      await claimRef.set({
+        customerEmailSubject: emailSubject, customerMessage: customerEmailBody,
+        customerEmailStatus: emailSent ? 'sent' : 'failed',
+        customerEmailId: emailResult && emailResult.id || null,
+        customerEmailError: emailError,
+        customerEmailSentAt: emailSent ? admin.firestore.FieldValue.serverTimestamp() : null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true }).catch(saveError => console.warn('[Admin finance] État du courriel non enregistré:', saveError.message));
     }
     res.set('Cache-Control', 'no-store, private');
-    return res.json({ success: true, ...result, emailSent, emailError });
+    return res.json({ success: true, ...result, credited: Boolean(result.credited), emailSent, emailError });
   } catch (error) {
-    console.error('[Admin finance] Décision réclamation:', error.message);
-    return res.status(error.statusCode || 500).json({ success: false, error: error.statusCode ? error.message : 'Impossible de traiter cette réclamation.' });
+    console.error('[Admin finance] Décision réclamation ' + claimId + ':', error.stack || error.message);
+    return res.status(error.statusCode || 500).json({
+      success: false, error: String(error.message || 'Erreur inconnue pendant le traitement de la réclamation.').slice(0, 450),
+    });
+  }
+});
+
+adminRouter.post('/finance/recharge-claims/:claimId/email', async (req, res) => {
+  const claimId = String(req.params.claimId || '').trim();
+  const subject = String(req.body?.emailSubject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
+  const bodyText = String(req.body?.emailBody || '').trim().slice(0, 8000);
+  if (!isValidRechargeClaimDocumentId(claimId)) return res.status(400).json({ success: false, error: 'Identifiant de réclamation invalide.' });
+  if (!subject || !bodyText) return res.status(400).json({ success: false, error: 'Renseignez l’objet et le contenu du message.' });
+  const claimRef = db.collection('ashtechpayRechargeClaims').doc(claimId);
+  try {
+    const claimDoc = await claimRef.get();
+    if (!claimDoc.exists) return res.status(404).json({ success: false, error: 'Réclamation introuvable.' });
+    const claim = claimDoc.data() || {};
+    const userId = String(claim.userId || claim.uid || claim.customerId || '').trim();
+    let recipient = claim.userEmail || claim.email || '';
+    if (!recipient && userId) {
+      const userDoc = await db.collection('users').doc(userId).get();
+      recipient = userDoc.exists ? (userDoc.data()?.email || '') : '';
+    }
+    if (!recipient) return res.status(409).json({ success: false, error: 'Aucune adresse e-mail n’est enregistrée pour ce client. Ouvrez sa fiche pour la vérifier.' });
+    const reference = String(claim.transactionReference || claim.reference || claim.paymentReference || claim.transactionId || claim.ashtechTransactionId || '').trim();
+    const emailResult = await sendRechargeClaimDecisionEmail({
+      email: recipient, decision: 'message', emailOnly: true,
+      subject, bodyText, adminNote: '', amountXAF: 0, newBalance: null, reference,
+    }).catch(error => ({ success: false, error: error.message || 'Échec de l’envoi du courriel.' }));
+    if (!emailResult || !emailResult.success) {
+      const message = String(emailResult && emailResult.error || 'Le service e-mail n’a pas confirmé l’envoi.');
+      await claimRef.set({ customerEmailStatus: 'failed', customerEmailError: message, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true }).catch(() => {});
+      return res.status(502).json({ success: false, error: message });
+    }
+    await claimRef.set({
+      customerEmailSubject: subject, customerMessage: bodyText,
+      customerEmailStatus: 'sent', customerEmailId: emailResult.id || null,
+      customerEmailError: null, customerEmailSentAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    res.set('Cache-Control', 'no-store, private');
+    return res.json({ success: true, emailSent: true, userEmail: recipient });
+  } catch (error) {
+    console.error('[Admin finance] E-mail réclamation ' + claimId + ':', error.stack || error.message);
+    return res.status(error.statusCode || 500).json({ success: false, error: String(error.message || 'Échec de l’envoi du message.').slice(0, 450) });
   }
 });
 

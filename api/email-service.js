@@ -713,7 +713,10 @@ async function sendRechargeClaimDecisionEmail({ email, decision, subject, bodyTe
   if (!resend) return { success: false, error: 'RESEND_API_KEY non définie.' };
   const to = String(email || '').trim();
   if (!to) return { success: false, error: 'Adresse e-mail du client absente.' };
-  const approved = String(decision || '').toLowerCase() === 'approve';
+  const decisionType = String(decision || '').toLowerCase();
+  const approved = decisionType === 'approve';
+  const rejected = decisionType === 'reject';
+  const messageOnly = decisionType === 'message';
   const safeSubject = String(subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
   if (!safeSubject || !String(bodyText || '').trim()) return { success: false, error: 'Objet et contenu du message client obligatoires.' };
   const summary = approved
@@ -722,10 +725,17 @@ async function sendRechargeClaimDecisionEmail({ email, decision, subject, bodyTe
         infoRow('Montant ajouté', escapeHtml(fmt(amountXAF)) + ' FCFA', '#34d399'),
         ...(Number.isFinite(Number(newBalance)) ? [infoRow('Nouveau solde', escapeHtml(fmt(newBalance)) + ' FCFA')] : []),
       ])
-    : infoTable([
-        infoRow('Référence', escapeHtml(reference || '—')),
-        infoRow('Décision', 'Réclamation non acceptée', '#f87171'),
-      ]);
+    : rejected
+      ? infoTable([
+          infoRow('Référence', escapeHtml(reference || '—')),
+          infoRow('Décision', 'Réclamation non acceptée', '#f87171'),
+        ])
+      : messageOnly
+        ? infoTable([
+            infoRow('Référence', escapeHtml(reference || '—')),
+            infoRow('Objet', 'Message du support'),
+          ])
+        : infoTable([infoRow('Référence', escapeHtml(reference || '—'))]);
   const content =
     '<div style="font-size:20px;color:#e8eaf0;font-weight:700;margin:0 0 22px;font-family:Arial,sans-serif;">' + escapeHtml(safeSubject) + '</div>' +
     renderBodyToHtml(bodyText) +
@@ -742,7 +752,7 @@ async function sendRechargeClaimDecisionEmail({ email, decision, subject, bodyTe
       html: userTemplate(safeSubject, String(bodyText).trim().slice(0, 140), content),
     });
     if (result && result.error) return { success: false, error: result.error.message || 'Resend a refusé le message.' };
-    console.log('[Email réclamation] Décision ' + (approved ? 'validée' : 'refusée') + ' envoyée à ' + to);
+    console.log('[Email réclamation] ' + (approved ? 'confirmation envoyée à ' : rejected ? 'refus envoyé à ' : 'message envoyé à ') + to);
     return { success: true, id: (result && result.data && result.data.id) || (result && result.id) || null };
   } catch (error) {
     console.error('[Email réclamation] Réponse client:', error.message);
