@@ -8884,6 +8884,9 @@ adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
  const userRef=db.collection('users').doc(userId);
  const requestHash=crypto.createHash('sha256').update(userId+'|'+requestId).digest('hex');
  const logRef=db.collection('adminOperationLogs').doc('admin_balance_'+requestHash);
+ // Le middleware de l'administration renseigne req.adminActor.
+ // Conserver l'identité administrative utilisée par les autres routes sécurisées.
+ const adminActor=req.adminActor||{uid:'admin-console',email:'administration'};
  try{
   const result=await db.runTransaction(async transaction=>{
    const previousLog=await transaction.get(logRef);
@@ -8911,7 +8914,7 @@ adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
     balanceBefore,balanceAfter:newBalance,previousBalanceInvalid:balanceBefore===null,
     previousBalanceFormatError:balanceBefore===null?storedBalance.error:null,
     provider:'Administration',transactionId:requestId,
-    actorUid:req.user.uid,actorEmail:String(req.user.email||'').trim().toLowerCase(),
+    actorUid:adminActor.uid,actorEmail:String(adminActor.email||'').trim().toLowerCase(),
     status:'CONFIRMED',source:'admin-console',createdAt:admin.firestore.FieldValue.serverTimestamp()
    });
    return {alreadyApplied:false,balanceBefore,newBalance,delta,reason,previousBalanceInvalid:balanceBefore===null};
@@ -8919,7 +8922,7 @@ adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
   res.set('Cache-Control','no-store, private');
   return res.json({success:true,...result});
  }catch(error){
-  console.error('[Admin finance] Ajustement solde:',error.message);
+  console.error('[Admin finance] Ajustement solde:',error.stack||error.message);
   return res.status(error.statusCode||500).json({success:false,error:error.statusCode?error.message:'Impossible de modifier le solde. Aucune modification partielle conservée.'});
  }
 });
