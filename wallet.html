@@ -761,15 +761,40 @@
     </div>
 
     <div class="activities-container" data-aos="fade-up" data-aos-delay="300">
-      <div class="activities-header">
-        <i class="fa-solid fa-clock-rotate-left fa-lg"></i>
-        <h2>Activités récentes</h2>
+      <div class="activities-header" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:10px;"><i class="fa-solid fa-clock-rotate-left fa-lg"></i><h2>Activités récentes</h2></div>
+        <button type="button" class="btn-verify" id="rechargeClaimOpen"><i class="fa-solid fa-headset"></i> Signaler un paiement</button>
       </div>
       <div class="activities-list" id="activityList">
         <div style="text-align:center;padding:20px;"><i class="fa-solid fa-spinner fa-spin"></i> Chargement…</div>
       </div>
     </div>
   </main>
+
+
+  <div class="modal" id="rechargeClaimModal" aria-hidden="true">
+    <div class="modal-box" style="max-width:520px;text-align:left;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;">
+        <h3 style="margin:0;"><i class="fa-solid fa-headset"></i> Réclamation de paiement</h3>
+        <button type="button" id="rechargeClaimClose" aria-label="Fermer" style="border:0;background:transparent;color:inherit;font-size:1.5rem;">&times;</button>
+      </div>
+      <p style="font-size:.84rem;line-height:1.55;opacity:.8;margin:0 0 14px;">Votre paiement a été accepté, mais votre solde n’a pas été crédité ? Envoyez la référence et une capture du paiement.</p>
+      <label style="display:block;font-size:.8rem;margin:10px 0;">Adresse e-mail associée au compte
+        <input id="rechargeClaimEmail" type="email" readonly style="width:100%;margin-top:5px;box-sizing:border-box;">
+      </label>
+      <label style="display:block;font-size:.8rem;margin:10px 0;">Référence de la recharge
+        <input id="rechargeClaimReference" type="text" maxlength="180" autocomplete="off" placeholder="Sélectionnez une recharge ou collez sa référence" style="width:100%;margin-top:5px;box-sizing:border-box;">
+      </label>
+      <label style="display:block;font-size:.8rem;margin:10px 0;">Message (facultatif)
+        <textarea id="rechargeClaimMessage" rows="3" maxlength="1000" placeholder="Expliquez brièvement le problème rencontré…" style="width:100%;margin-top:5px;box-sizing:border-box;resize:vertical;"></textarea>
+      </label>
+      <label style="display:block;font-size:.8rem;margin:10px 0;">Capture(s) du paiement · 1 ou 2 maximum
+        <input id="rechargeClaimFiles" type="file" accept="image/jpeg,image/png,image/webp" multiple style="width:100%;margin-top:7px;">
+      </label>
+      <div id="rechargeClaimUploadStatus" style="font-size:.76rem;opacity:.78;margin:8px 0;"></div>
+      <button type="button" id="rechargeClaimSubmit" style="width:100%;border:0;border-radius:10px;padding:13px 16px;background:var(--gold,#d4af37);color:#111827;font-weight:700;margin-top:8px;">Envoyer au support</button>
+    </div>
+  </div>
 
   <!-- MODALE DÉPÔT -->
   <div class="modal" id="depositModal">
@@ -1137,6 +1162,80 @@
         confirmWithdrawBtn.innerHTML = 'Envoyer la demande';
       });
 
+
+      const rechargeClaimModal=document.getElementById('rechargeClaimModal');
+      const rechargeClaimReference=document.getElementById('rechargeClaimReference');
+      const rechargeClaimFiles=document.getElementById('rechargeClaimFiles');
+      const rechargeClaimStatus=document.getElementById('rechargeClaimUploadStatus');
+      const rechargeClaimSubmit=document.getElementById('rechargeClaimSubmit');
+      function openRechargeClaim(reference=''){
+        if(!rechargeClaimModal)return;
+        rechargeClaimReference.value=reference||'';
+        document.getElementById('rechargeClaimEmail').value=auth.currentUser?.email||currentUserData?.email||'';
+        rechargeClaimModal.classList.add('active');
+        rechargeClaimModal.setAttribute('aria-hidden','false');
+        rechargeClaimStatus.textContent='';
+      }
+      function closeRechargeClaim(){
+        if(!rechargeClaimModal)return;
+        rechargeClaimModal.classList.remove('active');
+        rechargeClaimModal.setAttribute('aria-hidden','true');
+      }
+      document.getElementById('rechargeClaimOpen')?.addEventListener('click',()=>openRechargeClaim());
+      document.getElementById('rechargeClaimClose')?.addEventListener('click',closeRechargeClaim);
+      rechargeClaimModal?.addEventListener('click',event=>{if(event.target===rechargeClaimModal)closeRechargeClaim();});
+      activityList?.addEventListener('click',event=>{
+        const trigger=event.target.closest('[data-claim-reference]');
+        if(!trigger)return;
+        openRechargeClaim(decodeURIComponent(trigger.getAttribute('data-claim-reference')||''));
+      });
+      async function uploadRechargeClaimProof(file){
+        const form=new FormData();
+        form.append('file',file);
+        form.append('upload_preset','afrikdigitalo_upload');
+        const response=await fetch('https://api.cloudinary.com/v1_1/do83voiqy/image/upload',{method:'POST',body:form});
+        const data=await response.json().catch(()=>({}));
+        if(!response.ok||!data.secure_url)throw new Error(data.error?.message||'Impossible d’envoyer une capture sur Cloudinary.');
+        return data.secure_url;
+      }
+      rechargeClaimSubmit?.addEventListener('click',async()=>{
+        const reference=String(rechargeClaimReference.value||'').trim();
+        const message=String(document.getElementById('rechargeClaimMessage').value||'').trim();
+        const files=Array.from(rechargeClaimFiles.files||[]);
+        if(!reference)return showNotification('Sélectionnez une recharge ou saisissez sa référence.','error');
+        if(files.length<1||files.length>2)return showNotification('Ajoutez une ou deux captures du paiement.','error');
+        if(files.some(file=>!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>8*1024*1024))
+          return showNotification('Chaque capture doit être une image JPG, PNG ou WebP de 8 Mo maximum.','error');
+        const user=auth.currentUser;
+        if(!user)return showNotification('Reconnectez-vous pour envoyer votre réclamation.','error');
+        rechargeClaimSubmit.disabled=true;
+        rechargeClaimSubmit.textContent='Envoi des preuves…';
+        rechargeClaimStatus.textContent='Téléversement des captures…';
+        try{
+          const screenshots=[];
+          for(const file of files)screenshots.push(await uploadRechargeClaimProof(file));
+          rechargeClaimStatus.textContent='Transmission de la réclamation…';
+          const token=await user.getIdToken();
+          const response=await fetch('/api/ashtechpay/claims',{
+            method:'POST',
+            headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+            body:JSON.stringify({reference,message,screenshots})
+          });
+          const result=await response.json().catch(()=>({}));
+          if(!response.ok||!result.success)throw new Error(result.error||'La réclamation n’a pas pu être envoyée.');
+          closeRechargeClaim();
+          rechargeClaimFiles.value='';
+          document.getElementById('rechargeClaimMessage').value='';
+          showNotification(result.alreadyExists?'Une réclamation existe déjà pour cette recharge.':'Réclamation transmise au support.','success');
+        }catch(error){
+          rechargeClaimStatus.textContent=error.message;
+          showNotification(error.message,'error');
+        }finally{
+          rechargeClaimSubmit.disabled=false;
+          rechargeClaimSubmit.textContent='Envoyer au support';
+        }
+      });
+
       // Écoute de l'authentification et des données utilisateur
       auth.onAuthStateChanged(user => {
         if (!user) { window.location.href = 'login.html'; return; }
@@ -1333,6 +1432,9 @@
                 : 'https://socialboosthorizon.com/payment-success.html?transactionId=' + encodeURIComponent(item.__id) + '&source=' + encodeURIComponent(item.__type);
               verifyLink = `<a href="${verifyUrl}" class="btn-verify" target="_blank"><i class="fas fa-check-circle"></i> Vérifier</a>`;
             }
+            const claimButton=item.__type==='ashtechpay'&&String(item.status||'').toUpperCase()!=='CONFIRMED'
+              ?`<button type="button" class="btn-verify" data-claim-reference="${encodeURIComponent(String(item.__id||''))}"><i class="fas fa-headset"></i> Signaler</button>`
+              :'';
 
             const div = document.createElement('div');
             div.className = `activity-item ${typeClass}`;
@@ -1350,6 +1452,7 @@
                 <div class="activity-amount ${amountClass}">${sign} ${formattedAmount}</div>
                 <span class="activity-status ${statusClass}">${status}</span>
                 ${verifyLink}
+                ${claimButton}
               </div>
             `;
             activityList.appendChild(div);

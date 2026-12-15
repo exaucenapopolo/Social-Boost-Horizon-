@@ -3373,7 +3373,7 @@ async function creditAshtechTransactionToXAF(
       balanceAfter = Number(freshData.newBalanceAfterCredit || 0);
       return;
     }
-    if (freshData.status === 'FAILED') return;
+    // Un FAILED antérieur est réconciliable si AshTech confirme ensuite ce paiement.
     if (freshData.userId !== transData.userId) throw new Error('Le propriétaire de la recharge AshTech ne correspond pas.');
 
     const userRef = db.collection('users').doc(transData.userId);
@@ -3393,6 +3393,8 @@ async function creditAshtechTransactionToXAF(
         : Number(providerData.total_amount),
       providerCurrency: sourceCurrency,
       creditedAmountXAF: amountToCredit,
+      creditedSourceAmount: amountToCredit,
+      creditedSourceCurrency: String(sourceCurrency || '').toUpperCase(),
       exchangeRateToXAF: admin.firestore.FieldValue.delete(),
       feeAmount: providerData?.fee_amount == null ? null : Number(providerData.fee_amount),
       dateConfirmed: admin.firestore.FieldValue.serverTimestamp(),
@@ -3757,13 +3759,20 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
     throw new Error('Le montant net après frais est absent de la confirmation AshTech.');
   }
 
-  if (currency === 'XAF' && String(transData.countryCode || '').toUpperCase() === ASHTECH_XAF_DESTINATION_COUNTRY) {
-    return creditAshtechTransactionToXAF(
-      transRef, transData, providerData, remoteId, netAmount, currency, netAmount
-    );
+  // Créditer le montant brut réellement payé et confirmé par AshTech.
+  // Aucune conversion locale ni seconde opération sur le wallet marchand n'est requise.
+  const confirmedPaidAmount = Number(
+    providerData?.total_amount !== undefined && providerData?.total_amount !== null
+      ? providerData.total_amount
+      : transData.requestedAmount
+  );
+  const amountToCredit = Math.round(confirmedPaidAmount);
+  if (!Number.isSafeInteger(amountToCredit) || amountToCredit <= 0) {
+    throw new Error('AshTech a confirmé le paiement sans fournir un montant valide à créditer.');
   }
-
-  return startAshtechXAFConversion(transRef, transData, providerData, remoteId, netAmount, currency);
+  return creditAshtechTransactionToXAF(
+    transRef, transData, providerData, remoteId, netAmount, currency, amountToCredit
+  );
 }
 
 app.get('/api/ashtechpay/countries', checkAuth, async (req, res) => {
@@ -3829,18 +3838,7 @@ app.post('/api/ashtechpay/checkout', checkAuth, async (req, res) => {
   }
   if (!country) return res.status(400).json({ success: false, error: 'Ce pays n’est pas actuellement pris en charge.' });
 
-  // Refuser avant toute collecte payante lorsqu'une conversion XAF sera nécessaire
-  // mais que le PIN de transaction AshTech n'est pas encore configuré.
-  if (!(countryCode === 'CM' && currency === 'XAF')) {
-    const transactionPin = String(process.env.ASHTECH_TRANSACTION_PIN || '').trim();
-    if (!/^\d{4}$/.test(transactionPin)) {
-      return res.status(503).json({
-        success: false,
-        unavailable: true,
-        error: 'Les recharges dans cette devise sont momentanément indisponibles. La conversion sécurisée vers XAF doit être configurée par l’administrateur avant tout paiement.',
-      });
-    }
-  }
+  // Le crédit suit le montant du paiement confirmé par AshTech, sans conversion secondaire.
 
   const ashtechSettings=await readAvailabilitySettings();
   const ashtechRule=ashtechSettings.payment_ashtech||{};
@@ -4088,6 +4086,79 @@ app.get('/api/ashtechpay/history', checkAuth, async (req, res) => {
   } catch (error) {
     console.error('[AshTech Pay] Historique:', error.message);
     return res.status(500).json({ success: false, error: 'Impossible de charger votre historique AshTech.' });
+  }
+});
+
+
+app.post('/api/ashtechpay/claims', checkAuth, async (req, res) => {
+  const userId = String(req.user.uid || '').trim();
+  const reference = String(req.body?.reference || '').trim().slice(0, 180);
+  const message = String(req.body?.message || '').trim().slice(0, 1000);
+  const screenshots = Array.isArray(req.body?.screenshots) ? req.body.screenshots.slice(0, 3) : [];
+  if (!reference) return res.status(400).json({ success: false, error: 'Référence de recharge requise.' });
+  if (screenshots.length < 1 || screenshots.length > 2) {
+    return res.status(400).json({ success: false, error: 'Ajoutez une ou deux captures d’écran du paiement.' });
+  }
+  if (!screenshots.every(url => typeof url === 'string' && url.startsWith('https://res.cloudinary.com/do83voiqy/image/upload/'))) {
+    return res.status(400).json({ success: false, error: 'Une capture fournie ne provient pas de notre espace Cloudinary.' });
+  }
+
+  const paymentRef = db.collection('ashtechpayTransactions').doc(reference);
+  const claimId = crypto.createHash('sha256').update('ashtech-claim|' + userId + '|' + reference).digest('hex');
+  const claimRef = db.collection('ashtechpayRechargeClaims').doc(claimId);
+  const userRef = db.collection('users').doc(userId);
+  try {
+    const result = await db.runTransaction(async transaction => {
+      const [paymentDoc, claimDoc, userDoc] = await Promise.all([
+        transaction.get(paymentRef), transaction.get(claimRef), transaction.get(userRef)
+      ]);
+      if (!paymentDoc.exists) {
+        const error = new Error('Cette référence AshTech est introuvable. Ouvrez la recharge depuis votre historique puis réessayez.');
+        error.statusCode = 404; throw error;
+      }
+      const payment = paymentDoc.data() || {};
+      if (payment.userId !== userId) {
+        const error = new Error('Cette recharge ne correspond pas à votre compte.');
+        error.statusCode = 403; throw error;
+      }
+      if (payment.status === 'CONFIRMED' || payment.creditedAt) {
+        const error = new Error('Cette recharge est déjà confirmée et créditée.');
+        error.statusCode = 409; throw error;
+      }
+      if (claimDoc.exists) {
+        const previous = claimDoc.data() || {};
+        return { alreadyExists: true, status: previous.status || 'pending' };
+      }
+      const user = userDoc.exists ? userDoc.data() || {} : {};
+      transaction.set(claimRef, {
+        userId,
+        userName: user.displayName || user.username || user.name || req.user.name || 'Client',
+        userEmail: user.email || req.user.email || null,
+        transactionReference: reference,
+        ashtechTransactionId: payment.ashtechTransactionId || null,
+        providerStatus: payment.status || 'PENDING',
+        requestedAmount: Number(payment.requestedAmount || 0),
+        requestedCurrency: String(payment.requestedCurrency || payment.currency || '').toUpperCase(),
+        countryCode: payment.countryCode || null,
+        countryName: payment.countryName || null,
+        message,
+        screenshots,
+        status: 'pending',
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return { alreadyExists: false, status: 'pending' };
+    });
+    res.set('Cache-Control', 'no-store, private');
+    return res.status(result.alreadyExists ? 200 : 201).json({
+      success: true, ...result,
+      message: result.alreadyExists ? 'Une réclamation existe déjà pour cette recharge.' : 'Votre réclamation a été transmise au support.'
+    });
+  } catch (error) {
+    console.error('[AshTech Pay] Réclamation client:', error.message);
+    return res.status(error.statusCode || 500).json({
+      success: false, error: error.statusCode ? error.message : 'Impossible d’envoyer votre réclamation. Réessayez.'
+    });
   }
 });
 
@@ -5710,11 +5781,19 @@ async function recordDailyDepositCredit(userId, amountXAF, provider, transaction
   const userKey = `${dateKey}_${sha256Short(uid)}`;
   const userDayRef = db.collection('adminDailyDepositUsers').doc(userKey);
   const dayRef = db.collection('dailyDepositSummaries').doc(dateKey);
+  const creditIdentity = String(transactionId || (uid + '|' + dateKey + '|' + provider + '|' + amount));
+  const creditRef = db.collection('adminDailyDepositCredits')
+    .doc(sha256Short(String(provider || 'Inconnu') + '|' + creditIdentity));
   let updatedUserTotal = amount;
   let updatedUserCount = 1;
+  let recordedNewCredit = false;
 
   await db.runTransaction(async tx => {
-    const [userDaySnap, daySnap] = await Promise.all([tx.get(userDayRef), tx.get(dayRef)]);
+    const [userDaySnap, daySnap, creditSnap] = await Promise.all([
+      tx.get(userDayRef), tx.get(dayRef), tx.get(creditRef)
+    ]);
+    if (creditSnap.exists) return;
+    recordedNewCredit = true;
     const prior = userDaySnap.exists ? (userDaySnap.data() || {}) : {};
     updatedUserTotal = Number(prior.amountXAF || 0) + amount;
     updatedUserCount = Number(prior.count || 0) + 1;
@@ -5732,6 +5811,14 @@ async function recordDailyDepositCredit(userId, amountXAF, provider, transaction
       dateKey, topDepositor,
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     }, { merge: true });
+    tx.set(creditRef, {
+      userId: uid,
+      provider: String(provider || 'Inconnu'),
+      transactionId: creditIdentity,
+      amountXAF: amount,
+      dateKey,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
   });
 
   await upsertDepositOperationLog({
@@ -7620,6 +7707,7 @@ function formatCustomerFromUser(u, metricsReady) {
     id: u.id,
     name: u.displayName || u.username || u.name || 'Utilisateur',
     email: u.email || null,
+    photoURL: u.photoURL || u.avatarUrl || null,
     phone: u.phone || u.whatsapp || null,
     country: u.country || null,
     balance: Number(u.balance || 0),
@@ -7975,6 +8063,7 @@ adminRouter.get('/customers/:id', async (req, res) => {
       id: userDoc.id,
       name: u.displayName || u.username || u.name || 'Utilisateur',
       email: u.email || null,
+      photoURL: u.photoURL || u.avatarUrl || null,
       phone: u.phone || u.whatsapp || null,
       country: u.country || null,
       balance: Number(u.balance || 0),
@@ -8797,6 +8886,123 @@ adminRouter.post('/finance/users/:userId/balance',async(req,res)=>{
   return res.status(error.statusCode||500).json({success:false,error:error.statusCode?error.message:'Impossible de modifier le solde. Aucune modification partielle conservée.'});
  }
 });
+
+adminRouter.get('/finance/recharge-claims', async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200);
+    const snapshot = await db.collection('ashtechpayRechargeClaims').orderBy('createdAt', 'desc').limit(limit).get();
+    const claims = snapshot.docs.map(doc => {
+      const data = doc.data() || {};
+      return {
+        id: doc.id, userId: data.userId || null, userName: data.userName || 'Client',
+        userEmail: data.userEmail || null, transactionReference: data.transactionReference || null,
+        providerStatus: data.providerStatus || null, requestedAmount: Number(data.requestedAmount || 0),
+        requestedCurrency: data.requestedCurrency || '', countryName: data.countryName || data.countryCode || '',
+        message: data.message || '', screenshots: Array.isArray(data.screenshots) ? data.screenshots.slice(0, 2) : [],
+        status: data.status || 'pending', adminNote: data.adminNote || '',
+        acceptedAmountXAF: data.acceptedAmountXAF == null ? null : Number(data.acceptedAmountXAF),
+        createdAt: financeTimestampIso(data.createdAt), processedAt: financeTimestampIso(data.processedAt)
+      };
+    });
+    res.set('Cache-Control', 'no-store, private');
+    return res.json({ success: true, claims });
+  } catch (error) {
+    console.error('[Admin finance] Réclamations AshTech:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger les réclamations de recharge.' });
+  }
+});
+
+adminRouter.post('/finance/recharge-claims/:claimId/decision', async (req, res) => {
+  const claimId = String(req.params.claimId || '').trim();
+  const decision = String(req.body?.decision || '').trim().toLowerCase();
+  const adminNote = String(req.body?.adminNote || '').trim().slice(0, 500);
+  const amountXAF = Number(req.body?.amountXAF);
+  const validId = claimId.length === 64 && claimId.split('').every(ch => '0123456789abcdef'.includes(ch.toLowerCase()));
+  if (!validId) return res.status(400).json({ success: false, error: 'Réclamation invalide.' });
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ success: false, error: 'Décision invalide.' });
+  if (decision === 'approve' && (!Number.isSafeInteger(amountXAF) || amountXAF <= 0 || amountXAF > 100000000)) {
+    return res.status(400).json({ success: false, error: 'Saisissez le montant exact à créditer en FCFA.' });
+  }
+  if (decision === 'reject' && adminNote.length < 3) {
+    return res.status(400).json({ success: false, error: 'Indiquez un motif de refus (3 caractères minimum).' });
+  }
+
+  const claimRef = db.collection('ashtechpayRechargeClaims').doc(claimId);
+  let auditCredit = null;
+  try {
+    const result = await db.runTransaction(async transaction => {
+      const claimDoc = await transaction.get(claimRef);
+      if (!claimDoc.exists) { const error = new Error('Réclamation introuvable.'); error.statusCode = 404; throw error; }
+      const claim = claimDoc.data() || {};
+      if (claim.status !== 'pending') {
+        return { alreadyProcessed: true, status: claim.status, acceptedAmountXAF: Number(claim.acceptedAmountXAF || 0) };
+      }
+      const now = admin.firestore.FieldValue.serverTimestamp();
+      if (decision === 'reject') {
+        transaction.update(claimRef, {
+          status: 'rejected', adminNote, processedAt: now, processedByUid: req.user.uid,
+          processedByEmail: String(req.user.email || '').toLowerCase(), updatedAt: now
+        });
+        return { alreadyProcessed: false, status: 'rejected', credited: false };
+      }
+
+      const userId = String(claim.userId || '').trim();
+      const reference = String(claim.transactionReference || '').trim();
+      if (!userId || !reference) { const error = new Error('Compte ou référence de paiement absent de la réclamation.'); error.statusCode = 409; throw error; }
+      const paymentRef = db.collection('ashtechpayTransactions').doc(reference);
+      const userRef = db.collection('users').doc(userId);
+      const [paymentDoc, userDoc] = await Promise.all([transaction.get(paymentRef), transaction.get(userRef)]);
+      if (!paymentDoc.exists || !userDoc.exists) { const error = new Error('Le paiement ou le compte client est introuvable.'); error.statusCode = 409; throw error; }
+      const payment = paymentDoc.data() || {};
+      if (payment.userId !== userId) { const error = new Error('Le propriétaire du paiement ne correspond pas à la réclamation.'); error.statusCode = 409; throw error; }
+      if (payment.status === 'CONFIRMED' || payment.creditedAt) {
+        const error = new Error('Cette recharge a déjà été créditée normalement. Refus de tout second crédit.');
+        error.statusCode = 409; throw error;
+      }
+      const balance = readStoredXafBalance(userDoc.data()?.balance);
+      if (!balance.valid) { const error = new Error('Le solde client est mal formaté. Corrigez-le avant de valider.'); error.statusCode = 409; throw error; }
+      const balanceBefore = balance.value;
+      const balanceAfter = balanceBefore + amountXAF;
+      if (!Number.isSafeInteger(balanceAfter)) { const error = new Error('Le solde après crédit dépasse la limite autorisée.'); error.statusCode = 400; throw error; }
+
+      transaction.update(userRef, { balance: balanceAfter, updatedAt: now });
+      transaction.update(paymentRef, {
+        status: 'CONFIRMED', creditedAmountXAF: amountXAF,
+        creditedAt: now, dateConfirmed: now, balanceBeforeCredit: balanceBefore,
+        balanceAfterCredit: balanceAfter, newBalanceAfterCredit: balanceAfter,
+        creditSource: 'support_claim', supportClaimId: claimId
+      });
+      transaction.update(claimRef, {
+        status: 'approved', acceptedAmountXAF: amountXAF, adminNote,
+        balanceBefore, balanceAfter, processedAt: now, processedByUid: req.user.uid,
+        processedByEmail: String(req.user.email || '').toLowerCase(), updatedAt: now
+      });
+      const logRef = db.collection('adminOperationLogs')
+        .doc('deposit_' + sha256Short('AshTech Pay|' + reference));
+      transaction.set(logRef, {
+        type: 'deposit_credit', category: 'recharge', action: 'Recharge créditée après réclamation',
+        userId, amountXAF, provider: 'AshTech Pay', transactionId: reference, status: 'CONFIRMED',
+        balanceBefore, balanceAfter, source: 'ashtechpay-support-claim', supportClaimId: claimId,
+        actorUid: req.user.uid, actorEmail: String(req.user.email || '').toLowerCase(), createdAt: now
+      }, { merge: true });
+      auditCredit = { userId, reference, balanceBefore, balanceAfter };
+      return { alreadyProcessed: false, status: 'approved', credited: true, acceptedAmountXAF: amountXAF, newBalance: balanceAfter };
+    });
+
+    if (result.credited && auditCredit) {
+      await recordDailyDepositCredit(auditCredit.userId, amountXAF, 'AshTech Pay', auditCredit.reference, auditCredit.balanceBefore, auditCredit.balanceAfter);
+      await bumpDailyCounter('deposits').catch(error => console.warn('[Admin finance] Compteur recharge:', error.message));
+    }
+    res.set('Cache-Control', 'no-store, private');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('[Admin finance] Décision réclamation:', error.message);
+    return res.status(error.statusCode || 500).json({
+      success: false, error: error.statusCode ? error.message : 'Impossible de traiter cette réclamation.'
+    });
+  }
+});
+
 adminRouter.get('/finance/users/:userId/audit',async(req,res)=>{
  const userId=String(req.params.userId||'').trim();
  if(!userId)return res.status(400).json({success:false,error:'Utilisateur invalide.'});

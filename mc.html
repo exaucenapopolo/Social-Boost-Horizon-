@@ -164,6 +164,16 @@ tbody tr:hover{background:rgba(255,255,255,.015)}
 .modal-close{background:transparent;border:none;color:var(--text-dim);font-size:1.5rem;cursor:pointer;line-height:1;padding:0 8px;transition:var(--transition);font-family:inherit}
 .modal-close:hover{color:var(--red)}
 .modal-body{padding:24px}
+#customerModal .modal{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh;overflow:hidden}
+#customerModal .modal-header,#customerModal .modal-footer{flex:0 0 auto}
+#customerModal .modal-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+#customerModal input,#customerModal select,#customerModal textarea{font-size:16px!important;scroll-margin-block:18px}
+#customerModal .cd-avatar img{width:100%;height:100%;display:block;object-fit:cover;border-radius:inherit}
+@media(max-width:640px){
+ #customerModal.modal-overlay{align-items:flex-start;overflow-y:auto;padding:8px 10px max(8px,env(safe-area-inset-bottom))}
+ #customerModal .modal{max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);border-radius:12px}
+ #customerModal .modal-body{padding:14px}
+}
 .modal-footer{display:flex;justify-content:flex-end;gap:10px;padding:16px 24px;border-top:1px solid var(--border);background:var(--bg-soft);position:sticky;bottom:0;flex-wrap:wrap}
 .recipient-info{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:14px 16px;margin-bottom:18px;font-size:.84rem;line-height:1.7}
 .recipient-info .name{font-weight:700;color:var(--text);font-size:.95rem;margin-bottom:4px}
@@ -353,6 +363,7 @@ textarea.msg-area:focus{border-color:var(--gold)}
       <button class="nav-item" data-view="finances" onclick="switchView('finances')"><i class="fas fa-chart-line"></i> Finances & marges</button>
       <button class="nav-item" data-view="orders" onclick="switchView('orders')"><i class="fas fa-cart-shopping"></i> Commandes</button>
       <button class="nav-item" data-view="deposits" onclick="switchView('deposits')"><i class="fas fa-money-bill-transfer"></i> Recharges</button>
+      <button class="nav-item" data-view="claims" onclick="switchView('claims')"><i class="fas fa-headset"></i> Réclamations</button>
       <button class="nav-item" data-view="customers" onclick="switchView('customers')"><i class="fas fa-users"></i> Clients</button>
       <button class="nav-item" data-view="stores" onclick="switchView('stores')"><i class="fas fa-store"></i> Boutiques</button>
       <button class="nav-item" data-view="services" onclick="switchView('services')"><i class="fas fa-layer-group"></i> Services & Prix</button>
@@ -686,7 +697,16 @@ textarea.msg-area:focus{border-color:var(--gold)}
       </section>
     </div>
 
-    <div id="view-customers" class="view" style="display:none;">
+    
+    <div id="view-claims" class="view" style="display:none;">
+      <div class="top-bar">
+        <div><div class="page-title">Réclamations de paiement</div><div class="page-subtitle">Preuves client · validation et crédit sécurisé</div></div>
+        <div class="top-actions"><button class="btn btn-outline" onclick="loadRechargeClaims()"><i class="fas fa-sync-alt"></i> Actualiser</button></div>
+      </div>
+      <section class="section" style="padding-top:0;"><div id="rechargeClaimsList"><div class="loading">Ouvrez cette vue pour charger les réclamations.</div></div></section>
+    </div>
+
+<div id="view-customers" class="view" style="display:none;">
       <div class="top-bar">
         <div><div class="page-title">Clients & utilisateurs</div><div class="page-subtitle">Recherche, activité, contact direct</div></div>
         <div class="top-actions">
@@ -1528,6 +1548,64 @@ async function sendAvailabilityEmailCampaign(){
   finally{button.disabled=false;button.innerHTML='<i class="fas fa-paper-plane"></i> Confirmer et envoyer';}
 }
 
+
+async function loadRechargeClaims(){
+ const container=document.getElementById('rechargeClaimsList');
+ if(!container)return;
+ container.innerHTML='<div class="loading">Chargement des réclamations…</div>';
+ try{
+  const data=await fetchAdmin('/finance/recharge-claims?limit=100');
+  const claims=Array.isArray(data.claims)?data.claims:[];
+  if(!claims.length){container.innerHTML='<div class="loading">Aucune réclamation reçue.</div>';return;}
+  container.innerHTML=claims.map(claim=>{
+   const id=String(claim.id||'');
+   const pending=String(claim.status||'pending').toLowerCase()==='pending';
+   const currency=String(claim.requestedCurrency||'').toUpperCase();
+   const defaultAmount=(currency==='XAF'||currency==='XOF')?String(Math.round(Number(claim.requestedAmount||0))):'';
+   const images=(claim.screenshots||[]).slice(0,2).map((url,index)=>
+    '<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:6px 8px 0 0;"><img src="'+esc(url)+'" alt="Preuve '+(index+1)+'" style="width:120px;height:100px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"></a>'
+   ).join('');
+   return '<article data-claim-card="'+esc(id)+'" style="padding:18px;margin:0 0 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);">'
+    +'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;"><div><strong>'+esc(claim.userName||'Client')+'</strong><div style="font-size:.8rem;color:var(--text-muted);margin-top:4px;">'+esc(claim.userEmail||claim.userId||'')+' · '+esc(claim.countryName||'')+'</div></div>'
+    +'<span class="badge '+(pending?'badge-pending':claim.status==='approved'?'badge-success':'badge-failed')+'">'+esc(claim.status||'pending')+'</span></div>'
+    +'<div style="display:flex;gap:18px;flex-wrap:wrap;font-size:.82rem;margin-top:12px;"><span><strong>Référence :</strong> '+esc(claim.transactionReference||'—')+'</span>'
+    +'<span><strong>Montant demandé :</strong> '+Number(claim.requestedAmount||0).toLocaleString('fr-FR')+' '+esc(currency)+'</span><span><strong>Statut AshTech :</strong> '+esc(claim.providerStatus||'—')+'</span></div>'
+    +(claim.message?'<p style="white-space:pre-wrap;line-height:1.5;margin:12px 0 0;font-size:.84rem;">'+esc(claim.message)+'</p>':'')
+    +'<div style="margin-top:8px;">'+images+'</div>'
+    +(pending
+      ?'<div style="display:grid;grid-template-columns:minmax(160px,220px) minmax(180px,1fr);gap:10px;margin-top:16px;">'
+       +'<label style="font-size:.78rem;color:var(--text-muted);">Montant à créditer en FCFA<input id="claim-amount-'+esc(id)+'" class="modal-select" type="number" min="1" step="1" inputmode="numeric" value="'+esc(defaultAmount)+'" placeholder="Montant accepté" style="margin-top:5px;font-size:16px;"></label>'
+       +'<label style="font-size:.78rem;color:var(--text-muted);">Note / motif<textarea id="claim-note-'+esc(id)+'" class="msg-area" rows="2" maxlength="500" placeholder="Obligatoire en cas de refus" style="margin-top:5px;min-height:58px;"></textarea></label></div>'
+       +'<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px;"><button class="btn btn-outline btn-sm" onclick="decideRechargeClaim(\''+id+'\',\'reject\')"><i class="fas fa-times"></i> Refuser</button>'
+       +'<button class="btn btn-primary btn-sm" onclick="decideRechargeClaim(\''+id+'\',\'approve\')"><i class="fas fa-check"></i> Valider et créditer</button></div>'
+      :'<div style="margin-top:12px;font-size:.8rem;color:var(--text-muted);">Décision : '+esc(claim.adminNote||'—')+(claim.acceptedAmountXAF!=null?' · Crédit : '+Number(claim.acceptedAmountXAF).toLocaleString('fr-FR')+' FCFA':'')+'</div>')
+    +'</article>';
+  }).join('');
+ }catch(error){
+  container.innerHTML='<div class="error-msg" style="display:block;">'+esc(error.message||'Erreur de chargement.')+'</div>';
+ }
+}
+async function decideRechargeClaim(claimId,decision){
+ const card=document.querySelector('[data-claim-card="'+claimId+'"]');
+ if(!card)return;
+ const amount=Number(document.getElementById('claim-amount-'+claimId)?.value);
+ const adminNote=(document.getElementById('claim-note-'+claimId)?.value||'').trim();
+ if(decision==='approve'&&(!Number.isSafeInteger(amount)||amount<=0))return showToast('Montant à créditer invalide.');
+ if(decision==='reject'&&adminNote.length<3)return showToast('Indiquez le motif du refus.');
+ const prompt=decision==='approve'?'Confirmer le crédit de '+amount.toLocaleString('fr-FR')+' FCFA ?':'Confirmer le refus de cette réclamation ?';
+ if(!confirm(prompt))return;
+ const buttons=card.querySelectorAll('button');buttons.forEach(button=>button.disabled=true);
+ try{
+  const result=await fetchAdmin('/finance/recharge-claims/'+encodeURIComponent(claimId)+'/decision',{
+   method:'POST',body:JSON.stringify({decision,amountXAF:amount,adminNote})
+  });
+  showToast(result.alreadyProcessed?'Cette réclamation a déjà été traitée.':decision==='approve'?'Réclamation validée et solde crédité.':'Réclamation refusée.');
+  await loadRechargeClaims();
+ }catch(error){
+  showError('Réclamation : '+error.message);buttons.forEach(button=>button.disabled=false);
+ }
+}
+
 function switchView(view){
   document.querySelectorAll('.view').forEach(v=>v.style.display='none');
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
@@ -1556,6 +1634,7 @@ function switchView(view){
   else if(view==='finances'){if(!financialsLoaded)loadFinancials();}
   else if(view==='gifts'){if(!giftsLoaded){giftsLoaded=true;loadGifts();}}
   else if(view==='deposits'){if(allDeposits.length===0&&!depositsLoading)loadDeposits(true);}
+  else if(view==='claims'){loadRechargeClaims();}
   else if(view==='orders'){const search=document.getElementById('orderSearch');if(search&&allOrders.length===0)search.value='';if(allOrders.length===0&&!ordersLoading)loadOrders(true);if(!orderSummaryLoaded)loadOrderSummary();}
   else if(view==='customers'){if(allCustomers.length===0&&!customersLoading)loadCustomers(true);}
   else if(view==='stores'){if(allStores.length===0&&!storesLoading)loadStores(true);}
@@ -2898,11 +2977,14 @@ async function openCustomerDetail(id){
     if(financeAudit.success&&financeAudit.user)c.balance=financeAudit.user.balanceIssue?null:Number(financeAudit.user.balance||0);
     const phone=String(c.phone||'').replace(/[^0-9]/g,'');
     const initial=(c.name||c.username||'U').charAt(0).toUpperCase();
+    const rawPhotoURL=String(c.photoURL||'');
+    const photoURL=rawPhotoURL.startsWith('https://')&&!rawPhotoURL.includes('"')&&!rawPhotoURL.includes("'")&&!rawPhotoURL.includes('<')&&!rawPhotoURL.includes('>')&&!rawPhotoURL.includes(' ')&&!rawPhotoURL.includes('\n')?rawPhotoURL:'';
+    const avatarMarkup=photoURL?'<img src="'+esc(photoURL)+'" alt="" referrerpolicy="no-referrer" onerror="this.style.display=&quot;none&quot;">':esc(initial);
     const downloaded=getDownloadedCustomerIds();const wasDownloaded=downloaded.includes(c.id);
     const orders=(d.orders||[]).map(o=>`<tr><td style="white-space:nowrap;font-size:.77rem;color:var(--text-muted);">${esc(formatDate(o.createdAt))}</td><td><strong>${esc(o.orderId||o.id)}</strong></td><td>${esc(o.serviceName||'Service')}</td><td>${Number(o.quantity||0).toLocaleString('fr-FR')}</td><td>${o.amount==null?'—':Number(o.amount).toLocaleString('fr-FR')+' FCFA'}</td><td>${o.providerCostXAF==null?'—':Number(o.providerCostXAF).toLocaleString('fr-FR')+' FCFA'}</td><td>${o.grossProfitXAF==null?'—':Number(o.grossProfitXAF).toLocaleString('fr-FR')+' FCFA'}</td><td><span class="badge badge-pending">${esc(o.status||'—')}</span></td></tr>`).join('');
     document.getElementById('customerDetailBody').innerHTML=`
       <div class="cd-header">
-        <div class="cd-avatar">${esc(initial)}</div>
+        <div class="cd-avatar">${avatarMarkup}</div>
         <div class="cd-identity">
           <div class="cd-name">${esc(c.name||c.username||'Utilisateur')}${wasDownloaded?'<span class="dl-badge" style="margin-left:6px;"><i class="fas fa-check"></i> Exporté</span>':''}</div>
           <div class="cd-meta">
