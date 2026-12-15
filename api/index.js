@@ -3393,7 +3393,7 @@ async function creditAshtechTransactionToXAF(
         : Number(providerData.total_amount),
       providerCurrency: sourceCurrency,
       creditedAmountXAF: amountToCredit,
-      creditedSourceAmount: amountToCredit,
+      creditedSourceAmount: Number(providerData?.total_amount ?? transData.requestedAmount),
       creditedSourceCurrency: String(sourceCurrency || '').toUpperCase(),
       exchangeRateToXAF: admin.firestore.FieldValue.delete(),
       feeAmount: providerData?.fee_amount == null ? null : Number(providerData.fee_amount),
@@ -3766,9 +3766,16 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
       ? providerData.total_amount
       : transData.requestedAmount
   );
-  const amountToCredit = Math.round(confirmedPaidAmount);
+  // Le solde interne SBH est conservé en XAF. On utilise exclusivement le
+  // référentiel de conversion déjà défini par la plateforme, pas le wallet AshTech.
+  const sourceToXafRate = Number(SBH_CURRENCY_RATES[currency]);
+  if (!Number.isFinite(confirmedPaidAmount) || confirmedPaidAmount <= 0 ||
+      !Number.isFinite(sourceToXafRate) || sourceToXafRate <= 0) {
+    throw new Error('Montant confirmé ou taux interne XAF indisponible pour la devise ' + currency + '.');
+  }
+  const amountToCredit = Math.round(confirmedPaidAmount * sourceToXafRate);
   if (!Number.isSafeInteger(amountToCredit) || amountToCredit <= 0) {
-    throw new Error('AshTech a confirmé le paiement sans fournir un montant valide à créditer.');
+    throw new Error('Le montant confirmé converti en XAF est invalide.');
   }
   return creditAshtechTransactionToXAF(
     transRef, transData, providerData, remoteId, netAmount, currency, amountToCredit
