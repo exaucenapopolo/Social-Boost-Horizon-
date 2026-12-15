@@ -669,6 +669,37 @@
     }
     .wallet-notification.success { border-left: 4px solid var(--wallet-primary); }
     .wallet-notification.error { border-left: 4px solid #FF6B6B; }
+
+    .modal-box.claim-modal-box{max-width:470px;padding:26px;text-align:left;border:1px solid rgba(0,212,170,.22);background:linear-gradient(155deg,#10243a 0%,#0a192c 100%);box-shadow:0 28px 80px rgba(0,0,0,.55)}
+    .claim-modal-heading{display:flex;align-items:flex-start;gap:13px;margin-bottom:13px}
+    .claim-modal-icon{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border-radius:14px;color:#00D4AA;background:rgba(0,212,170,.12);border:1px solid rgba(0,212,170,.2);font-size:1.1rem}
+    .claim-modal-heading h3{margin:1px 0 4px;justify-content:flex-start;color:#fff;font-size:1.12rem;line-height:1.3}
+    .claim-modal-heading p{margin:0;color:rgba(255,255,255,.64);font-size:.78rem;line-height:1.5}
+    .claim-modal-close{margin-left:auto;width:34px;height:34px;flex:0 0 34px;border:1px solid rgba(255,255,255,.1);border-radius:11px;background:rgba(255,255,255,.045);color:rgba(255,255,255,.72);cursor:pointer;font-size:1.2rem;line-height:1}
+    .claim-account{display:flex;align-items:center;gap:11px;padding:12px 14px;margin:17px 0;border:1px solid rgba(255,255,255,.075);border-radius:14px;background:rgba(255,255,255,.035)}
+    .claim-account>i{color:#00D4AA;font-size:1rem}
+    .claim-account-copy{min-width:0;display:flex;flex-direction:column;gap:2px}
+    .claim-account-copy span{color:rgba(255,255,255,.55);font-size:.68rem}
+    .claim-account-copy strong{overflow:hidden;max-width:100%;color:#fff;font-size:.82rem;font-weight:650;text-overflow:ellipsis;white-space:nowrap}
+    .claim-upload-label{display:block;margin:0 0 8px;color:rgba(255,255,255,.86);font-size:.78rem;font-weight:700}
+    .claim-upload-zone{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:154px;padding:20px 16px;border:1.5px dashed rgba(0,212,170,.42);border-radius:17px;background:rgba(0,212,170,.055);text-align:center;cursor:pointer;transition:background .2s ease,border-color .2s ease}
+    .claim-upload-zone:hover{border-color:rgba(0,212,170,.8);background:rgba(0,212,170,.09)}
+    .claim-upload-zone>i{display:grid;place-items:center;width:42px;height:42px;margin-bottom:10px;border-radius:13px;color:#00D4AA;background:rgba(0,212,170,.13);font-size:1.05rem}
+    .claim-upload-zone strong{color:#fff;font-size:.84rem;font-weight:700}
+    .claim-upload-zone small{margin-top:5px;color:rgba(255,255,255,.53);font-size:.69rem}
+    .claim-file-input{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap}
+    .claim-preview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}
+    .claim-preview:empty{display:none}
+    .claim-preview-item{min-width:0;display:flex;align-items:center;gap:9px;padding:8px;border:1px solid rgba(255,255,255,.09);border-radius:12px;background:rgba(255,255,255,.04)}
+    .claim-preview-item img{width:42px;height:42px;flex:0 0 42px;border-radius:8px;object-fit:cover;background:rgba(255,255,255,.06)}
+    .claim-preview-item span{min-width:0;overflow:hidden;color:rgba(255,255,255,.8);font-size:.67rem;text-overflow:ellipsis;white-space:nowrap}
+    .claim-upload-status{min-height:18px;margin:10px 1px 2px;color:rgba(255,255,255,.62);font-size:.7rem;line-height:1.45}
+    .claim-submit{display:inline-flex;align-items:center;justify-content:center;gap:9px;width:100%;margin-top:9px;padding:13px 16px;border:0;border-radius:13px;background:linear-gradient(135deg,#00D4AA,#078d75);color:#06251f;font-family:var(--font-primary);font-size:.84rem;font-weight:800;box-shadow:0 8px 24px rgba(0,212,170,.16);cursor:pointer;transition:transform .18s ease,opacity .18s ease}
+    .claim-submit:hover:not(:disabled){transform:translateY(-1px)}
+    .claim-submit:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+    .activities-helper{color:rgba(255,255,255,.48);font-size:.72rem}
+    @media(max-width:480px){.modal-box.claim-modal-box{padding:20px 17px;border-radius:19px}.claim-preview{grid-template-columns:1fr}}
+
   </style>
   <script src="availability.js?v=20261210-availability" defer></script>
 </head>
@@ -763,7 +794,7 @@
     <div class="activities-container" data-aos="fade-up" data-aos-delay="300">
       <div class="activities-header" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:10px;"><i class="fa-solid fa-clock-rotate-left fa-lg"></i><h2>Activités récentes</h2></div>
-        <button type="button" class="btn-verify" id="rechargeClaimOpen"><i class="fa-solid fa-headset"></i> Signaler un paiement</button>
+        <span class="activities-helper">Signalez le dépôt concerné depuis son activité.</span>
       </div>
       <div class="activities-list" id="activityList">
         <div style="text-align:center;padding:20px;"><i class="fa-solid fa-spinner fa-spin"></i> Chargement…</div>
@@ -773,26 +804,34 @@
 
 
   <div class="modal" id="rechargeClaimModal" aria-hidden="true">
-    <div class="modal-box" style="max-width:520px;text-align:left;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;">
-        <h3 style="margin:0;"><i class="fa-solid fa-headset"></i> Réclamation de paiement</h3>
-        <button type="button" id="rechargeClaimClose" aria-label="Fermer" style="border:0;background:transparent;color:inherit;font-size:1.5rem;">&times;</button>
+    <div class="modal-box claim-modal-box" role="dialog" aria-modal="true" aria-labelledby="rechargeClaimTitle">
+      <div class="claim-modal-heading">
+        <div class="claim-modal-icon"><i class="fa-solid fa-headset"></i></div>
+        <div>
+          <h3 id="rechargeClaimTitle">Signaler un paiement</h3>
+          <p>Envoyez une preuve lisible du paiement non crédité. Notre équipe vérifiera votre opération.</p>
+        </div>
+        <button type="button" id="rechargeClaimClose" class="claim-modal-close" aria-label="Fermer">&times;</button>
       </div>
-      <p style="font-size:.84rem;line-height:1.55;opacity:.8;margin:0 0 14px;">Votre paiement a été accepté, mais votre solde n’a pas été crédité ? Envoyez la référence et une capture du paiement.</p>
-      <label style="display:block;font-size:.8rem;margin:10px 0;">Adresse e-mail associée au compte
-        <input id="rechargeClaimEmail" type="email" readonly style="width:100%;margin-top:5px;box-sizing:border-box;">
+      <div class="claim-account">
+        <i class="fa-regular fa-envelope"></i>
+        <div class="claim-account-copy">
+          <span>Compte concerné</span>
+          <strong id="rechargeClaimEmail"></strong>
+        </div>
+      </div>
+      <label class="claim-upload-label" for="rechargeClaimFiles">Capture d’écran du paiement</label>
+      <input id="rechargeClaimFiles" class="claim-file-input" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+      <label class="claim-upload-zone" for="rechargeClaimFiles">
+        <i class="fa-solid fa-cloud-arrow-up"></i>
+        <strong>Ajouter une ou deux captures</strong>
+        <small>JPG, PNG ou WEBP · 8 Mo maximum par image</small>
       </label>
-      <label style="display:block;font-size:.8rem;margin:10px 0;">Référence de la recharge
-        <input id="rechargeClaimReference" type="text" maxlength="180" autocomplete="off" placeholder="Sélectionnez une recharge ou collez sa référence" style="width:100%;margin-top:5px;box-sizing:border-box;">
-      </label>
-      <label style="display:block;font-size:.8rem;margin:10px 0;">Message (facultatif)
-        <textarea id="rechargeClaimMessage" rows="3" maxlength="1000" placeholder="Expliquez brièvement le problème rencontré…" style="width:100%;margin-top:5px;box-sizing:border-box;resize:vertical;"></textarea>
-      </label>
-      <label style="display:block;font-size:.8rem;margin:10px 0;">Capture(s) du paiement · 1 ou 2 maximum
-        <input id="rechargeClaimFiles" type="file" accept="image/jpeg,image/png,image/webp" multiple style="width:100%;margin-top:7px;">
-      </label>
-      <div id="rechargeClaimUploadStatus" style="font-size:.76rem;opacity:.78;margin:8px 0;"></div>
-      <button type="button" id="rechargeClaimSubmit" style="width:100%;border:0;border-radius:10px;padding:13px 16px;background:var(--gold,#d4af37);color:#111827;font-weight:700;margin-top:8px;">Envoyer au support</button>
+      <div id="rechargeClaimPreview" class="claim-preview" aria-live="polite"></div>
+      <div id="rechargeClaimUploadStatus" class="claim-upload-status" role="status" aria-live="polite"></div>
+      <button type="button" id="rechargeClaimSubmit" class="claim-submit" disabled>
+        <i class="fa-solid fa-paper-plane"></i> Envoyer la réclamation
+      </button>
     </div>
   </div>
 
@@ -903,7 +942,8 @@
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
 
-  <script>
+  <script src="/balance-sync.js?v=20261215-wallet"></script>
+<script>
     document.addEventListener("DOMContentLoaded", function () {
       if (typeof AOS !== 'undefined') AOS.init({ duration: 800, once: true, offset: 100 });
       
@@ -990,8 +1030,9 @@
       }
 
       function formatCurrency(xaf) {
-        if (xaf === undefined || xaf === null) return '0 ' + userCurrency.symbol;
-        const converted = convertFromXAF(xaf);
+        const amount = Number(xaf ?? 0);
+        const safeAmount = Number.isFinite(amount) ? amount : 0;
+        const converted = convertFromXAF(safeAmount);
         return converted.toLocaleString('fr-FR') + ' ' + userCurrency.symbol;
       }
 
@@ -1163,106 +1204,214 @@
       });
 
 
-      const rechargeClaimModal=document.getElementById('rechargeClaimModal');
-      const rechargeClaimReference=document.getElementById('rechargeClaimReference');
-      const rechargeClaimFiles=document.getElementById('rechargeClaimFiles');
-      const rechargeClaimStatus=document.getElementById('rechargeClaimUploadStatus');
-      const rechargeClaimSubmit=document.getElementById('rechargeClaimSubmit');
-      function openRechargeClaim(reference=''){
-        if(!rechargeClaimModal)return;
-        rechargeClaimReference.value=reference||'';
-        document.getElementById('rechargeClaimEmail').value=auth.currentUser?.email||currentUserData?.email||'';
+      const rechargeClaimModal = document.getElementById('rechargeClaimModal');
+      const rechargeClaimFiles = document.getElementById('rechargeClaimFiles');
+      const rechargeClaimPreview = document.getElementById('rechargeClaimPreview');
+      const rechargeClaimStatus = document.getElementById('rechargeClaimUploadStatus');
+      const rechargeClaimSubmit = document.getElementById('rechargeClaimSubmit');
+      let selectedRechargeReference = '';
+      let rechargeClaimPreviewUrls = [];
+
+      function refreshRechargeClaimPreview() {
+        rechargeClaimPreviewUrls.forEach(url => URL.revokeObjectURL(url));
+        rechargeClaimPreviewUrls = [];
+        rechargeClaimPreview.replaceChildren();
+        const files = Array.from(rechargeClaimFiles.files || []);
+        files.forEach(file => {
+          const url = URL.createObjectURL(file);
+          rechargeClaimPreviewUrls.push(url);
+          const item = document.createElement('div');
+          item.className = 'claim-preview-item';
+          const image = document.createElement('img');
+          image.src = url;
+          image.alt = 'Aperçu de la capture';
+          const name = document.createElement('span');
+          name.textContent = file.name;
+          item.append(image, name);
+          rechargeClaimPreview.appendChild(item);
+        });
+        rechargeClaimStatus.textContent = files.length
+          ? files.length + ' capture' + (files.length > 1 ? 's' : '') + ' sélectionnée' + (files.length > 1 ? 's' : '') + '.'
+          : 'La capture d’écran est obligatoire pour envoyer votre réclamation.';
+        rechargeClaimSubmit.disabled = files.length < 1 || files.length > 2;
+      }
+
+      function openRechargeClaim(reference = '') {
+        const linkedReference = String(reference || '').trim();
+        if (!linkedReference) {
+          showNotification('Ouvrez la réclamation depuis l’activité du dépôt concerné.', 'error');
+          return;
+        }
+        selectedRechargeReference = linkedReference;
+        rechargeClaimFiles.value = '';
+        refreshRechargeClaimPreview();
+        document.getElementById('rechargeClaimEmail').textContent =
+          auth.currentUser?.email || currentUserData?.email || 'Adresse non disponible';
         rechargeClaimModal.classList.add('active');
-        rechargeClaimModal.setAttribute('aria-hidden','false');
-        rechargeClaimStatus.textContent='';
+        rechargeClaimModal.setAttribute('aria-hidden', 'false');
       }
-      function closeRechargeClaim(){
-        if(!rechargeClaimModal)return;
+
+      function closeRechargeClaim() {
+        if (!rechargeClaimModal) return;
         rechargeClaimModal.classList.remove('active');
-        rechargeClaimModal.setAttribute('aria-hidden','true');
+        rechargeClaimModal.setAttribute('aria-hidden', 'true');
+        selectedRechargeReference = '';
       }
-      document.getElementById('rechargeClaimOpen')?.addEventListener('click',()=>openRechargeClaim());
-      document.getElementById('rechargeClaimClose')?.addEventListener('click',closeRechargeClaim);
-      rechargeClaimModal?.addEventListener('click',event=>{if(event.target===rechargeClaimModal)closeRechargeClaim();});
-      activityList?.addEventListener('click',event=>{
-        const trigger=event.target.closest('[data-claim-reference]');
-        if(!trigger)return;
-        openRechargeClaim(decodeURIComponent(trigger.getAttribute('data-claim-reference')||''));
+
+      document.getElementById('rechargeClaimClose')?.addEventListener('click', closeRechargeClaim);
+      rechargeClaimModal?.addEventListener('click', event => {
+        if (event.target === rechargeClaimModal) closeRechargeClaim();
       });
-      async function uploadRechargeClaimProof(file){
-        const form=new FormData();
-        form.append('file',file);
-        form.append('upload_preset','afrikdigitalo_upload');
-        const response=await fetch('https://api.cloudinary.com/v1_1/do83voiqy/image/upload',{method:'POST',body:form});
-        const data=await response.json().catch(()=>({}));
-        if(!response.ok||!data.secure_url)throw new Error(data.error?.message||'Impossible d’envoyer une capture sur Cloudinary.');
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && rechargeClaimModal?.classList.contains('active')) closeRechargeClaim();
+      });
+      activityList?.addEventListener('click', event => {
+        const trigger = event.target.closest('[data-claim-reference]');
+        if (!trigger) return;
+        const reference = decodeURIComponent(trigger.getAttribute('data-claim-reference') || '');
+        openRechargeClaim(reference);
+      });
+      rechargeClaimFiles?.addEventListener('change', refreshRechargeClaimPreview);
+
+      async function uploadRechargeClaimProof(file) {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('upload_preset', 'afrikdigitalo_upload');
+        const response = await fetch('https://api.cloudinary.com/v1_1/do83voiqy/image/upload', {
+          method: 'POST',
+          body: form
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.secure_url) {
+          throw new Error(data.error?.message || 'Impossible d’envoyer une capture sur Cloudinary.');
+        }
         return data.secure_url;
       }
-      rechargeClaimSubmit?.addEventListener('click',async()=>{
-        const reference=String(rechargeClaimReference.value||'').trim();
-        const message=String(document.getElementById('rechargeClaimMessage').value||'').trim();
-        const files=Array.from(rechargeClaimFiles.files||[]);
-        if(!reference)return showNotification('Sélectionnez une recharge ou saisissez sa référence.','error');
-        if(files.length<1||files.length>2)return showNotification('Ajoutez une ou deux captures du paiement.','error');
-        if(files.some(file=>!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>8*1024*1024))
-          return showNotification('Chaque capture doit être une image JPG, PNG ou WebP de 8 Mo maximum.','error');
-        const user=auth.currentUser;
-        if(!user)return showNotification('Reconnectez-vous pour envoyer votre réclamation.','error');
-        rechargeClaimSubmit.disabled=true;
-        rechargeClaimSubmit.textContent='Envoi des preuves…';
-        rechargeClaimStatus.textContent='Téléversement des captures…';
-        try{
-          const screenshots=[];
-          for(const file of files)screenshots.push(await uploadRechargeClaimProof(file));
-          rechargeClaimStatus.textContent='Transmission de la réclamation…';
-          const token=await user.getIdToken();
-          const response=await fetch('/api/ashtechpay/claims',{
-            method:'POST',
-            headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
-            body:JSON.stringify({reference,message,screenshots})
+
+      rechargeClaimSubmit?.addEventListener('click', async () => {
+        const files = Array.from(rechargeClaimFiles.files || []);
+        if (!selectedRechargeReference) return showNotification('Sélectionnez le dépôt à signaler depuis les activités récentes.', 'error');
+        if (files.length < 1 || files.length > 2) return showNotification('Ajoutez une ou deux captures du paiement.', 'error');
+        if (files.some(file => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024)) {
+          return showNotification('Chaque capture doit être une image JPG, PNG ou WebP de 8 Mo maximum.', 'error');
+        }
+        const user = auth.currentUser;
+        if (!user) return showNotification('Reconnectez-vous pour envoyer votre réclamation.', 'error');
+
+        rechargeClaimSubmit.disabled = true;
+        rechargeClaimSubmit.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Envoi en cours…';
+        rechargeClaimStatus.textContent = 'Téléversement des captures…';
+        try {
+          const screenshots = [];
+          for (const file of files) screenshots.push(await uploadRechargeClaimProof(file));
+          rechargeClaimStatus.textContent = 'Transmission de votre réclamation…';
+          const token = await user.getIdToken();
+          const response = await fetch('/api/ashtechpay/claims', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+            body: JSON.stringify({ reference: selectedRechargeReference, screenshots })
           });
-          const result=await response.json().catch(()=>({}));
-          if(!response.ok||!result.success)throw new Error(result.error||'La réclamation n’a pas pu être envoyée.');
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || !result.success) throw new Error(result.error || 'La réclamation n’a pas pu être envoyée.');
           closeRechargeClaim();
-          rechargeClaimFiles.value='';
-          document.getElementById('rechargeClaimMessage').value='';
-          showNotification(result.alreadyExists?'Une réclamation existe déjà pour cette recharge.':'Réclamation transmise au support.','success');
-        }catch(error){
-          rechargeClaimStatus.textContent=error.message;
-          showNotification(error.message,'error');
-        }finally{
-          rechargeClaimSubmit.disabled=false;
-          rechargeClaimSubmit.textContent='Envoyer au support';
+          rechargeClaimFiles.value = '';
+          refreshRechargeClaimPreview();
+          showNotification(
+            result.alreadyExists ? 'Une réclamation existe déjà pour cette recharge.' : 'Votre réclamation a été transmise au support.',
+            'success'
+          );
+        } catch (error) {
+          rechargeClaimStatus.textContent = error.message || 'Erreur pendant l’envoi.';
+          showNotification(error.message || 'Impossible d’envoyer la réclamation.', 'error');
+        } finally {
+          rechargeClaimSubmit.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Envoyer la réclamation';
+          rechargeClaimSubmit.disabled = !(rechargeClaimFiles.files && rechargeClaimFiles.files.length >= 1 && rechargeClaimFiles.files.length <= 2);
         }
       });
 
-      // Écoute de l'authentification et des données utilisateur
+      let unsubscribeWalletUser = null;
+
+      function readWalletAmount(rawValue) {
+        const value = Number(rawValue ?? 0);
+        return Number.isFinite(value) && value > 0 ? value : 0;
+      }
+
+      function resolveWalletCurrency(countryValue) {
+        const country = String(countryValue || 'Cameroun').trim();
+        if (CURRENCY_CONFIG[country]) return CURRENCY_CONFIG[country];
+        const normalized = country.toLowerCase();
+        if (CURRENCY_CONFIG[normalized]) return CURRENCY_CONFIG[normalized];
+        const match = Object.entries(CURRENCY_CONFIG).find(([name]) => name.toLowerCase() === normalized);
+        return match ? match[1] : CURRENCY_CONFIG['Cameroun'];
+      }
+
+      // Même source et même écoute Firestore que le tableau de bord :
+      // users/{uid}.balance, users/{uid}.referralBalance, users/{uid}.withdrawalBalance.
       auth.onAuthStateChanged(user => {
-        if (!user) { window.location.href = 'login.html'; return; }
+        if (unsubscribeWalletUser) {
+          unsubscribeWalletUser();
+          unsubscribeWalletUser = null;
+        }
+        if (!user) {
+          window.location.href = 'login.html';
+          return;
+        }
         currentUid = user.uid;
-        document.getElementById('welcome').innerText = `Bienvenue ${user.email?.split('@')[0] || ''} sur votre portefeuille`;
-        db.collection('users').doc(currentUid).onSnapshot(docSnap => {
-          if (!docSnap.exists) return;
-          currentUserData = docSnap.data();
-          // Mise à jour de la devise à partir du pays
-          userCountry = currentUserData.country || 'Cameroun';
-          userCurrency = CURRENCY_CONFIG[userCountry] || CURRENCY_CONFIG['Cameroun'];
+        document.getElementById('welcome').innerText =
+          'Bienvenue ' + (user.email?.split('@')[0] || '') + ' sur votre portefeuille';
 
-          const bal = currentUserData.balance || 0;
-          const refBal = currentUserData.referralBalance || 0;
-          const withBal = currentUserData.withdrawalBalance || 0;
-          currentReferralBalance = refBal;
-          currentWithdrawalBalance = withBal;
+        if (!window.SBHBalance || typeof window.SBHBalance.subscribe !== 'function') {
+          showNotification('Le service de lecture du portefeuille est indisponible. Rechargez la page.', 'error');
+          return;
+        }
 
-          if (mainBalanceEl) mainBalanceEl.textContent = formatCurrency(bal);
-          if (referralBalanceEl) referralBalanceEl.textContent = formatCurrency(refBal);
-          if (withdrawalBalanceEl) withdrawalBalanceEl.textContent = formatCurrency(withBal);
+        unsubscribeWalletUser = window.SBHBalance.subscribe(
+          db,
+          currentUid,
+          ({ exists, data, balance }) => {
+            if (!exists) {
+              currentUserData = null;
+              currentReferralBalance = 0;
+              currentWithdrawalBalance = 0;
+              if (mainBalanceEl) mainBalanceEl.textContent = formatCurrency(0);
+              if (referralBalanceEl) referralBalanceEl.textContent = formatCurrency(0);
+              if (withdrawalBalanceEl) withdrawalBalanceEl.textContent = formatCurrency(0);
+              document.getElementById('transferFunds').disabled = true;
+              document.getElementById('withdrawFunds').disabled = true;
+              return;
+            }
 
-          document.getElementById('transferFunds').disabled = !(refBal > 0);
-          document.getElementById('withdrawFunds').disabled = !(withBal >= 1000);
-          updatePhoneUI(currentUserData.paymentPhone || '');
-        });
+            currentUserData = data || {};
+            userCountry = currentUserData.country || currentUserData.countryIso || 'Cameroun';
+            userCurrency = resolveWalletCurrency(userCountry);
+
+            const mainBalance = readWalletAmount(balance);
+            const referralBalance = readWalletAmount(currentUserData.referralBalance);
+            const withdrawalBalance = readWalletAmount(currentUserData.withdrawalBalance);
+            currentReferralBalance = referralBalance;
+            currentWithdrawalBalance = withdrawalBalance;
+
+            if (mainBalanceEl) mainBalanceEl.textContent = formatCurrency(mainBalance);
+            if (referralBalanceEl) referralBalanceEl.textContent = formatCurrency(referralBalance);
+            if (withdrawalBalanceEl) withdrawalBalanceEl.textContent = formatCurrency(withdrawalBalance);
+
+            document.getElementById('transferFunds').disabled = !(referralBalance > 0);
+            document.getElementById('withdrawFunds').disabled = !(withdrawalBalance >= 1000);
+            updatePhoneUI(currentUserData.paymentPhone || '');
+          },
+          error => {
+            console.error('[Wallet] Lecture du solde impossible:', error);
+            showNotification('Impossible de charger les soldes. Vérifiez votre connexion.', 'error');
+          }
+        );
         loadActivities();
+      });
+
+      window.addEventListener('pagehide', () => {
+        if (unsubscribeWalletUser) {
+          unsubscribeWalletUser();
+          unsubscribeWalletUser = null;
+        }
       });
 
       // FONCTION PRINCIPALE MODIFIÉE : Chargement unifié de l'historique + bouton Vérifier
