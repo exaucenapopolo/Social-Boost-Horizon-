@@ -1071,7 +1071,7 @@ textarea.msg-area:focus{border-color:var(--gold)}
         <option value="set">Définir un nouveau solde</option>
       </select>
       <label class="preview-label" for="customerBalanceAmount" style="margin-top:14px;" id="customerBalanceAmountLabel">Montant à ajouter (FCFA)</label>
-      <input id="customerBalanceAmount" class="modal-select" type="number" min="0" step="1" inputmode="numeric" placeholder="Saisissez un montant entier" style="font-size:1rem;min-height:46px;">
+      <input id="customerBalanceAmount" class="modal-select" type="text" inputmode="decimal" autocomplete="off" placeholder="Ex. 1250,75" style="font-size:1rem;min-height:46px;">
       <label class="preview-label" for="customerBalanceReason" style="margin-top:14px;">Motif obligatoire — visible par le client</label>
       <textarea id="customerBalanceReason" class="msg-area" rows="4" maxlength="500" placeholder="Expliquez clairement la raison de cet ajustement…" style="min-height:110px;"></textarea>
       <p style="font-size:.7rem;color:var(--text-dim);margin:10px 0 0;line-height:1.5;">L’ajustement et son journal sont enregistrés dans une seule transaction. Une même demande ne peut pas être appliquée deux fois.</p>
@@ -1286,6 +1286,53 @@ function getCachedCustomerStats(userId){if(!userId)return null;const cache=loadC
 function setCachedCustomerStats(userId, stats){if(!userId)return;const cache=loadCustStatsCache();cache[userId]={...stats,expires:Date.now()+CUST_STATS_TTL};saveCustStatsCache();}
 function clearCustStatsCache(){try{sessionStorage.removeItem(CUST_STATS_CACHE_KEY);}catch(_){}custStatsCache=null;}
 
+// Lecture des montants XAF : accepte les nombres et les chaînes françaises/internationales.
+function parseXafAmount(value){
+ if(typeof value==='number')return Number.isFinite(value)?Number(value.toPrecision(15)):NaN;
+ if(typeof value==='bigint')return Number(value);
+ let input=String(value??'').trim();
+ try{input=input.normalize('NFKC');}catch(_){}
+ input=input.replace(/(?:F\s*CFA|FCFA|XAF|CFA)/gi,'')
+  .replace(/[\s\u00a0\u202f\u2007\u2009\u200b\ufeff'’]/g,'').trim();
+ if(!input)return NaN;
+ const signMatch=input.match(/^([+-]?)/),sign=signMatch?signMatch[1]:'';
+ if(sign)input=input.slice(sign.length);
+ if(!input)return NaN;
+ const commas=(input.match(/,/g)||[]).length;
+ const dots=(input.match(/\./g)||[]).length;
+ let normalized=input;
+ if(commas&&dots){
+  const separatorIndex=Math.max(input.lastIndexOf(','),input.lastIndexOf('.'));
+  const whole=input.slice(0,separatorIndex).replace(/[.,]/g,'');
+  const fraction=input.slice(separatorIndex+1);
+  if(!/^\d+$/.test(whole)||!/^\d+$/.test(fraction))return NaN;
+  normalized=whole+'.'+fraction;
+ }else if(commas===1){
+  const parts=input.split(',');
+  if(!/^\d+$/.test(parts[0])||!/^\d+$/.test(parts[1]||''))return NaN;
+  normalized=parts[0]+'.'+parts[1];
+ }else if(commas>1){
+  if(!/^\d{1,3}(?:,\d{3})+$/.test(input))return NaN;
+  normalized=input.replace(/,/g,'');
+ }else if(dots>1){
+  if(!/^\d{1,3}(?:\.\d{3})+$/.test(input))return NaN;
+  normalized=input.replace(/\./g,'');
+ }else if(dots===1){
+  const parts=input.split('.');
+  if(!/^\d+$/.test(parts[0])||!/^\d+$/.test(parts[1]||''))return NaN;
+  normalized=parts[0]+'.'+parts[1];
+ }else if(!/^\d+$/.test(input)){
+  return NaN;
+ }
+ const amount=Number(sign+normalized);
+ if(!Number.isFinite(amount)||Math.abs(amount)>Number.MAX_SAFE_INTEGER)return NaN;
+ return Number(amount.toPrecision(15));
+}
+// L'affichage du solde reste arrondi comme sur le tableau de bord, sans arrondir la valeur stockée.
+function formatXafAmount(value){
+ const amount=parseXafAmount(value);
+ return Number.isFinite(amount)?Math.round(amount).toLocaleString('fr-FR'):'—';
+}
 function timestampToMs(ts){
   if(!ts)return 0;
   if(typeof ts==='object'&&ts._seconds!==undefined)return Number(ts._seconds)*1000;
@@ -1780,13 +1827,14 @@ function openRechargeClaimEmailOnly(claimId){
 function decideRechargeClaim(claimId,decision){
  const card=document.querySelector('[data-claim-card="'+claimId+'"]');
  if(!card)return;
- const amount=Number(document.getElementById('claim-amount-'+claimId)?.value);
+ const amount=parseXafAmount(document.getElementById('claim-amount-'+claimId)?.value);
  const adminNote=(document.getElementById('claim-note-'+claimId)?.value||'').trim();
- if(decision==='approve'&&(!Number.isSafeInteger(amount)||amount<=0))return showToast('Montant à créditer invalide.');
+ if(decision==='approve'&&(!Number.isFinite(amount)||amount<=0||amount>100000000))return showToast('Montant à créditer invalide. Saisissez un montant positif (entier ou décimal), par exemple 1250,75 FCFA.');
  if(decision==='reject'&&adminNote.length<3)return showToast('Indiquez le motif du refus.');
  const claim={userName:card.dataset.claimName||'Bonjour',transactionReference:card.dataset.claimReference||''};
- const mail=buildRechargeClaimEmail(claim,decision,amount,adminNote);
- pendingRechargeClaimDecision={claimId,mode:'decision',decision,amount,adminNote};
+ const safeAmount=Number.isFinite(amount)?amount:0;
+ const mail=buildRechargeClaimEmail(claim,decision,safeAmount,adminNote);
+ pendingRechargeClaimDecision={claimId,mode:'decision',decision,amount:safeAmount,adminNote};
  const modal=ensureRechargeClaimEmailModal();
  modal.querySelector('#rechargeClaimEmailTitle').textContent=decision==='approve'?'Confirmer la validation de la recharge':'Confirmer le refus de la réclamation';
  modal.querySelector('#rechargeClaimEmailRecipient').textContent='Destinataire : '+(card.dataset.claimEmail||'adresse du client non renseignée');
@@ -3056,9 +3104,9 @@ function renderCustomers(){
       spentCell='<span style="color:var(--text-dim);">—</span>';
       profitCell='<span style="color:var(--text-dim);">—</span>';
     }
-    const balanceVal=stats?stats.balance:Number(u.balance||0);
+    const balanceVal=stats?stats.balance:u.balance;
     const tr=document.createElement('tr');
-    tr.innerHTML=`<td style="white-space:nowrap;font-size:.78rem;color:var(--text-muted);">${esc(formatDate(u.createdAt))}</td><td><strong>${esc(u.name||'Utilisateur')}</strong>${dlBadge}<br><small style="color:var(--text-dim);">${esc(u.email||u.id)}</small></td><td>${esc(formatCountryLabel(u.country))}</td><td>${ordersCell}</td><td style="color:var(--green);font-weight:600;white-space:nowrap;">${spentCell}</td><td style="color:var(--gold);font-weight:600;white-space:nowrap;">${profitCell}</td><td style="white-space:nowrap;">${balanceVal.toLocaleString('fr-FR')} FCFA</td><td style="font-size:.78rem;white-space:nowrap;">${last?esc(formatDate(last)):'—'}</td><td><div class="action-row"><button class="btn btn-outline btn-sm" title="Fiche" onclick="openCustomerDetail('${escAttr(u.id)}')"><i class="fas fa-eye"></i></button>${u.email?`<button class="btn btn-gold btn-sm" title="Email" onclick="sendCustomerEmail('${escAttr(u.id)}','${escAttr(u.name||'')}','')"><i class="fas fa-envelope"></i></button>`:''}${phone?`<a class="btn btn-wa btn-sm" title="WhatsApp" href="https://wa.me/${escAttr(phone)}" target="_blank" rel="noopener"><i class="fab fa-whatsapp"></i></a>`:''}</div></td>`;
+    tr.innerHTML=`<td style="white-space:nowrap;font-size:.78rem;color:var(--text-muted);">${esc(formatDate(u.createdAt))}</td><td><strong>${esc(u.name||'Utilisateur')}</strong>${dlBadge}<br><small style="color:var(--text-dim);">${esc(u.email||u.id)}</small></td><td>${esc(formatCountryLabel(u.country))}</td><td>${ordersCell}</td><td style="color:var(--green);font-weight:600;white-space:nowrap;">${spentCell}</td><td style="color:var(--gold);font-weight:600;white-space:nowrap;">${profitCell}</td><td style="white-space:nowrap;">${formatXafAmount(balanceVal)} FCFA</td><td style="font-size:.78rem;white-space:nowrap;">${last?esc(formatDate(last)):'—'}</td><td><div class="action-row"><button class="btn btn-outline btn-sm" title="Fiche" onclick="openCustomerDetail('${escAttr(u.id)}')"><i class="fas fa-eye"></i></button>${u.email?`<button class="btn btn-gold btn-sm" title="Email" onclick="sendCustomerEmail('${escAttr(u.id)}','${escAttr(u.name||'')}','')"><i class="fas fa-envelope"></i></button>`:''}${phone?`<a class="btn btn-wa btn-sm" title="WhatsApp" href="https://wa.me/${escAttr(phone)}" target="_blank" rel="noopener"><i class="fab fa-whatsapp"></i></a>`:''}</div></td>`;
     tb.appendChild(tr);
   });
   const totalDownloaded=downloaded.length;
@@ -3150,7 +3198,7 @@ function updateCustomerBalanceAmountLabel(){
  const label=document.getElementById('customerBalanceAmountLabel');
  const input=document.getElementById('customerBalanceAmount');
  if(label)label.textContent=operation==='set'?'Nouveau solde souhaité (FCFA)':operation==='subtract'?'Montant à retirer (FCFA)':'Montant à ajouter (FCFA)';
- if(input)input.placeholder=operation==='set'?'Saisissez le nouveau solde':'Saisissez un montant entier';
+ if(input)input.placeholder=operation==='set'?'Ex. 1250,75':'Ex. 1250,75';
 }
 function openCustomerBalanceEditor(preferredOperation){
  if(!activeFinanceCustomerId)return showToast('Ouvrez d’abord la fiche du client concerné.');
@@ -3186,7 +3234,7 @@ async function submitCustomerBalanceChange(){
  if(customerBalanceSaving)return;
  const userId=activeFinanceCustomerId;
  const operation=document.getElementById('customerBalanceOperation')?.value||'add';
- const amount=Number(document.getElementById('customerBalanceAmount')?.value);
+ const amount=parseXafAmount(document.getElementById('customerBalanceAmount')?.value);
  const reason=(document.getElementById('customerBalanceReason')?.value||'').trim();
  const errorBox=document.getElementById('customerBalanceError');
  const showFormError=message=>{
@@ -3194,11 +3242,11 @@ async function submitCustomerBalanceChange(){
   showError(message);
  };
  if(!userId)return showFormError('Aucun client sélectionné.');
- if(!Number.isSafeInteger(amount)||amount<0||amount>100000000||(operation!=='set'&&amount===0))return showFormError('Montant invalide : saisissez un nombre entier en FCFA.');
+ if(!Number.isFinite(amount)||amount<0||amount>100000000||(operation!=='set'&&amount===0))return showFormError('Montant invalide : saisissez un nombre entier ou décimal en FCFA, par exemple 1250,75.');
  if(reason.length<3)return showFormError('Le motif est obligatoire (3 caractères minimum).');
  if(!customerBalanceRequestId)customerBalanceRequestId=createCustomerBalanceRequestId();
  const action=operation==='add'?'augmenter':operation==='subtract'?'diminuer':'définir';
- const valueLabel=amount.toLocaleString('fr-FR')+' FCFA';
+ const valueLabel=amount.toLocaleString('fr-FR',{maximumFractionDigits:8})+' FCFA';
  if(!confirm('Confirmer : '+action+' le solde de '+valueLabel+' ?\\n\\nMotif visible par le client : '+reason))return;
  customerBalanceSaving=true;
  const button=document.getElementById('customerBalanceSubmit');
@@ -3213,10 +3261,10 @@ async function submitCustomerBalanceChange(){
   const customer=allCustomers.find(function(item){return item.id===userId;});
   if(customer)customer.balance=newBalance;
   const balance=document.getElementById('customerDetailBalanceValue');
-  if(balance)balance.textContent=newBalance.toLocaleString('fr-FR');
+  if(balance)balance.textContent=formatXafAmount(newBalance);
   const financeBalance=document.querySelector('#customerFinancePanel .customer-finance-current-balance');
-  if(financeBalance)financeBalance.textContent=newBalance.toLocaleString('fr-FR')+' FCFA';
-  showToast('Solde mis à jour : '+newBalance.toLocaleString('fr-FR')+' FCFA');
+  if(financeBalance)financeBalance.textContent=formatXafAmount(newBalance)+' FCFA';
+  showToast('Solde mis à jour : '+formatXafAmount(newBalance)+' FCFA');
   customerBalanceSaving=false;
   closeCustomerBalanceEditor(true);
   await refreshCustomerFinanceAudit(userId);
@@ -3266,7 +3314,7 @@ async function openCustomerDetail(id){
       <div class="cd-metrics">
         <div class="cd-metric"><div class="cd-metric-label">Commandes</div><div class="cd-metric-value blue">${Number(c.totalOrders||0).toLocaleString('fr-FR')}</div></div>
         <div class="cd-metric"><div class="cd-metric-label">Total dépensé</div><div class="cd-metric-value green">${Number(d.derivedSpendPriceXAF??c.totalSpent??0).toLocaleString('fr-FR')}<span class="unit">FCFA</span></div></div>
-        <div class="cd-metric"><div class="cd-metric-label">Solde</div><div class="cd-metric-value gold"><span id="customerDetailBalanceValue">${c.balance==null?'À vérifier':Number(c.balance||0).toLocaleString('fr-FR')}</span><span class="unit">FCFA</span></div></div>
+        <div class="cd-metric"><div class="cd-metric-label">Solde</div><div class="cd-metric-value gold"><span id="customerDetailBalanceValue">${c.balance==null?'À vérifier':formatXafAmount(c.balance)}</span><span class="unit">FCFA</span></div></div>
         <div class="cd-metric"><div class="cd-metric-label">Marge brute générée</div><div class="cd-metric-value" style="color:var(--gold);">${Number(d.totalGrossProfitXAF??c.totalGrossProfitXAF??0).toLocaleString('fr-FR')}<span class="unit">FCFA</span></div></div>
       </div>
       <p style="font-size:.75rem;color:var(--text-dim);margin:-10px 0 18px;line-height:1.5;">Le total inclut les commandes en attente, en cours et terminées. Les commandes annulées ou rejetées sont exclues. La marge est calculée sur les commandes réussies, terminées ou en cours.</p>
