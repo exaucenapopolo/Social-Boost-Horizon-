@@ -642,34 +642,59 @@
       }
     }
 
+    function timestampToDate(timestamp) {
+      if (!timestamp) return null;
+      try {
+        if (typeof timestamp.toDate === 'function') return timestamp.toDate();
+        if (timestamp instanceof Date) return timestamp;
+        if (typeof timestamp === 'object') {
+          const seconds = timestamp.seconds ?? timestamp._seconds;
+          if (Number.isFinite(Number(seconds))) return new Date(Number(seconds) * 1000);
+        }
+        const parsed = typeof timestamp === 'number'
+          ? new Date(timestamp < 1000000000000 ? timestamp * 1000 : timestamp)
+          : new Date(timestamp);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+      } catch (_) { return null; }
+    }
+
+    function timestampToMs(timestamp) {
+      const date = timestampToDate(timestamp);
+      return date ? date.getTime() : 0;
+    }
+
     function formatDate(timestamp) {
-      if (!timestamp) return 'Date inconnue';
-      let date;
-      if (timestamp.toDate)      date = timestamp.toDate();
-      else if (timestamp.seconds) date = new Date(timestamp.seconds * 1000);
-      else                        date = new Date(timestamp);
-      const diff    = Date.now() - date.getTime();
+      const date = timestampToDate(timestamp);
+      if (!date) return 'Date inconnue';
+      const diff = Math.max(0, Date.now() - date.getTime());
       const minutes = Math.floor(diff / 60000);
-      const hours   = Math.floor(diff / 3600000);
-      const days    = Math.floor(diff / 86400000);
-      if (minutes < 1)  return 'À l\'instant';
-      if (minutes < 60) return `Il y a ${minutes} min`;
-      if (hours < 24)   return `Il y a ${hours}h`;
-      if (days < 7)     return `Il y a ${days} jour${days > 1 ? 's' : ''}`;
+      const hours = Math.floor(diff / 3600000);
+      const days = Math.floor(diff / 86400000);
+      if (minutes < 1) return 'À l\'instant';
+      if (minutes < 60) return 'Il y a ' + minutes + ' min';
+      if (hours < 24) return 'Il y a ' + hours + 'h';
+      if (days < 7) return 'Il y a ' + days + ' jour' + (days > 1 ? 's' : '');
       return date.toLocaleDateString('fr-FR', {
         day: '2-digit', month: 'short', year: 'numeric',
         hour: '2-digit', minute: '2-digit'
       });
     }
 
+    function escapePaymentHtml(value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, char => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[char]));
+    }
+
     function getStatusInfo(status) {
-      switch ((status || '').toUpperCase()) {
-        case 'CONFIRMED': return { cls: 'status-confirmed', text: '✓ Succès' };
-        case 'PENDING':   return { cls: 'status-pending',   text: '⏳ En cours' };
-        case 'FAILED':
-        case 'EXPIRED':   return { cls: 'status-failed',    text: '✗ Échoué' };
-        default:          return { cls: 'status-pending',   text: '⏳ En attente' };
+      const normalized = String(status || '').toUpperCase();
+      if (['CONFIRMED', 'SUCCESS', 'SUCCESSFUL', 'COMPLETED', 'VALIDATED'].includes(normalized)) {
+        return { cls: 'status-confirmed', text: '✓ Succès' };
       }
+      if (['FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED', 'REJECTED'].includes(normalized)) {
+        return { cls: 'status-failed', text: '✗ Échoué' };
+      }
+      return { cls: 'status-pending', text: '⏳ En cours' };
     }
 
     function updateBalanceDisplay(balanceXAF) {
@@ -684,51 +709,89 @@
       }
     }
 
-    // ── Vérification Manuelle ──
-    window.verifySinglePayment = async function(transId, btnElement) {
-      const originalHtml = btnElement.innerHTML;
-      btnElement.disabled = true;
-      btnElement.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Vérif...';
-      hideMsg();
+    // ── Vérification auprès du serveur + relances automatiques après le retour du paiement.
+    const fapshiAutoTimers = new Map();
+    const fapshiAutoAttempts = new Map();
+    const fapshiAutoInFlight = new Set();
+    const FAPSHI_AUTO_DELAYS = [1200, 4000, 8000, 15000, 25000, 40000];
 
+    async function requestFapshiStatus(transId) {
+      if (!currentUser) throw new Error('Connectez-vous pour vérifier cette transaction.');
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch(BACKEND_URL + '/api/fapshi-check-status', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + idToken
+        },
+        body: JSON.stringify({ transId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || 'Impossible de confirmer le statut du paiement.');
+      return data;
+    }
+
+    window.verifySinglePayment = async function(transId, btnElement, silent = false) {
+      if (!transId) return null;
+      const originalHtml = btnElement ? btnElement.innerHTML : '';
+      if (btnElement) {
+        btnElement.disabled = true;
+        btnElement.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Vérification...';
+      }
+      if (!silent) hideMsg();
       try {
-        const idToken = await currentUser.getIdToken();
-        const res = await fetch(BACKEND_URL + '/api/fapshi-check-status', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + idToken
-          },
-          body: JSON.stringify({ transId })
-        });
-        
-        const data = await res.json();
-        
-        if (data.success) {
-          if (data.status === 'CONFIRMED') {
-            showMsg('✅ Paiement confirmé ! Votre solde a été mis à jour.', 'success');
-            if (currentUser) {
-              loadRecentActivities(currentUser.uid);
-            }
-          } else if (data.status === 'FAILED') {
-            showMsg('❌ Ce paiement a échoué ou a expiré chez Fapshi.', 'error');
-          } else if (data.status === 'PENDING') {
-            showMsg('ℹ️ Le paiement est toujours en attente chez Fapshi. Patientez encore un peu.', 'info');
-          } else {
-            // Pour tout autre statut, on le considère comme en attente
-            showMsg('ℹ️ Statut actuel : ' + data.status + '. En attente de confirmation.', 'info');
-          }
-        } else {
-          showMsg('Erreur: ' + (data.error || 'Impossible de vérifier la transaction.'), 'error');
+        const data = await requestFapshiStatus(transId);
+        const status = String(data.status || 'PENDING').toUpperCase();
+        if (!silent) {
+          if (status === 'CONFIRMED') showMsg('Paiement confirmé. Votre solde est actualisé.', 'success');
+          else if (status === 'FAILED') showMsg('Ce paiement a échoué ou a expiré. Vous pouvez le signaler depuis votre portefeuille.', 'error');
+          else showMsg('Le paiement est toujours en attente. La vérification continuera automatiquement.', 'info');
         }
-      } catch(e) {
-        console.error("Erreur verify:", e);
-        showMsg('Erreur de connexion avec le serveur. Veuillez réessayer.', 'error');
+        if (['CONFIRMED', 'FAILED'].includes(status)) {
+          if (fapshiAutoTimers.has(String(transId))) clearTimeout(fapshiAutoTimers.get(String(transId)));
+          fapshiAutoTimers.delete(String(transId));
+          fapshiAutoAttempts.delete(String(transId));
+          if (currentUser) loadRecentActivities(currentUser.uid);
+        }
+        return data;
+      } catch (error) {
+        if (!silent) showMsg(error.message || 'Erreur pendant la vérification.', 'error');
+        console.warn('[Paiement] Vérification serveur différée:', error.message);
+        return null;
       } finally {
-        btnElement.disabled = false;
-        btnElement.innerHTML = originalHtml;
+        if (btnElement) {
+          btnElement.disabled = false;
+          btnElement.innerHTML = originalHtml;
+        }
       }
     };
+
+    function scheduleFapshiAutoVerification(transId) {
+      const key = String(transId || '').trim();
+      if (!key || !currentUser || fapshiAutoTimers.has(key) || fapshiAutoInFlight.has(key)) return;
+      const attempt = fapshiAutoAttempts.get(key) || 0;
+      if (attempt >= FAPSHI_AUTO_DELAYS.length) return;
+      const timer = setTimeout(async () => {
+        fapshiAutoTimers.delete(key);
+        fapshiAutoInFlight.add(key);
+        fapshiAutoAttempts.set(key, attempt + 1);
+        let result = null;
+        try { result = await window.verifySinglePayment(key, null, true); }
+        finally { fapshiAutoInFlight.delete(key); }
+        const status = String(result && result.status || '').toUpperCase();
+        if (status !== 'CONFIRMED' && status !== 'FAILED' && attempt + 1 < FAPSHI_AUTO_DELAYS.length) {
+          scheduleFapshiAutoVerification(key);
+        }
+      }, FAPSHI_AUTO_DELAYS[attempt]);
+      fapshiAutoTimers.set(key, timer);
+    }
+
+    document.getElementById('activityList')?.addEventListener('click', event => {
+      const button = event.target.closest('[data-fapshi-verify]');
+      if (!button) return;
+      window.verifySinglePayment(decodeURIComponent(button.getAttribute('data-fapshi-verify') || ''), button);
+    });
 
     // ── Rendu des transactions ──
     function renderActivities(transactions) {
@@ -748,65 +811,74 @@
       listEl.style.display    = 'block';
 
       listEl.innerHTML = transactions.map(tx => {
-        const si     = getStatusInfo(tx.status);
-        const amountXAF = tx.amount || 0;
+        const si = getStatusInfo(tx.status);
+        const amountXAF = Number(tx.amount || tx.amountConfirmed || 0);
         const formattedAmount = formatCurrency(amountXAF);
-        const date   = formatDate(tx.dateInitiated);
-        const desc   = tx.description || '';
-        const transId = tx.id;
+        const date = formatDate(tx.dateInitiated || tx.createdAt || tx.date);
+        const desc = escapePaymentHtml(tx.description || '');
+        const transId = String(tx.id || '');
+        const statusUpper = String(tx.status || '').toUpperCase();
+        const isFinal = ['CONFIRMED', 'SUCCESSFUL', 'SUCCESS', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(statusUpper);
+        const verifyBtnHtml = isFinal ? '' :
+          '<button type="button" class="verify-inline-btn" data-fapshi-verify="' +
+          escapePaymentHtml(encodeURIComponent(transId)) +
+          '"><i class="fas fa-sync-alt"></i> Vérifier</button>';
 
-        // Afficher le bouton si le statut n'est ni CONFIRMED ni FAILED
-        const statusUpper = (tx.status || '').toUpperCase();
-        let verifyBtnHtml = '';
-        if (statusUpper !== 'CONFIRMED' && statusUpper !== 'FAILED') {
-          verifyBtnHtml = `
-            <button class="verify-inline-btn" onclick="verifySinglePayment('${transId}', this)">
-              <i class="fas fa-sync-alt"></i> Vérifier
-            </button>
-          `;
-        }
-
-        return `
-          <li class="activity-item">
-            <div class="activity-info">
-              <span class="activity-amount" style="color:var(--accent-green);">+${formattedAmount}</span>
-              <span class="activity-date"><i class="far fa-clock"></i> ${date}</span>
-              ${desc ? `<span class="activity-desc">${desc}</span>` : ''}
-            </div>
-            <div class="activity-action">
-              <span class="activity-status ${si.cls}">${si.text}</span>
-              ${verifyBtnHtml}
-            </div>
-          </li>`;
+        return '<li class="activity-item">' +
+          '<div class="activity-info">' +
+            '<span class="activity-amount" style="color:var(--accent-green);">+' + formattedAmount + '</span>' +
+            '<span class="activity-date"><i class="far fa-clock"></i> ' + escapePaymentHtml(date) + '</span>' +
+            (desc ? '<span class="activity-desc">' + desc + '</span>' : '') +
+          '</div>' +
+          '<div class="activity-action">' +
+            '<span class="activity-status ' + si.cls + '">' + si.text + '</span>' +
+            verifyBtnHtml +
+          '</div>' +
+        '</li>';
       }).join('');
     }
 
-    // ── Écoute temps réel des transactions ──
+    // Tri côté client (dateInitiated / createdAt / date) pour ne pas exclure les anciennes transactions.
     function loadRecentActivities(userId) {
       document.getElementById('activitiesLoading').style.display = 'block';
-      document.getElementById('activityList').style.display      = 'none';
-      document.getElementById('noActivities').style.display      = 'none';
-
+      document.getElementById('activityList').style.display = 'none';
+      document.getElementById('noActivities').style.display = 'none';
       if (unsubscribeActivities) unsubscribeActivities();
 
       unsubscribeActivities = db.collection('fapshiTransactions')
         .where('userId', '==', userId)
-        .orderBy('dateInitiated', 'desc')
-        .limit(15)
+        .limit(100)
         .onSnapshot(
           snapshot => {
             const transactions = [];
             snapshot.forEach(doc => transactions.push({ id: doc.id, ...doc.data() }));
-            renderActivities(transactions);
-            const hasPending = transactions.some(tx => {
-              const s = (tx.status || '').toUpperCase();
-              return s !== 'CONFIRMED' && s !== 'FAILED';
+            transactions.sort((a, b) =>
+              timestampToMs(b.dateInitiated || b.createdAt || b.date) -
+              timestampToMs(a.dateInitiated || a.createdAt || a.date)
+            );
+            renderActivities(transactions.slice(0, 30));
+            const pending = transactions.filter(tx => {
+              const s = String(tx.status || '').toUpperCase();
+              return !['CONFIRMED', 'SUCCESSFUL', 'SUCCESS', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(s);
             });
-            document.getElementById('paymentReturnBanner').style.display = hasPending ? 'flex' : 'none';
+            document.getElementById('paymentReturnBanner').style.display = pending.length ? 'flex' : 'none';
+            pending.slice(0, 5).forEach(tx => scheduleFapshiAutoVerification(tx.id));
+            transactions.forEach(tx => {
+              const key = String(tx.id || '');
+              const s = String(tx.status || '').toUpperCase();
+              if (['CONFIRMED', 'SUCCESSFUL', 'SUCCESS', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(s)) {
+                if (fapshiAutoTimers.has(key)) clearTimeout(fapshiAutoTimers.get(key));
+                fapshiAutoTimers.delete(key);
+                fapshiAutoAttempts.delete(key);
+              }
+            });
           },
           err => {
             console.error('Erreur listener activités:', err);
-            renderActivities([]);
+            document.getElementById('activitiesLoading').style.display = 'none';
+            document.getElementById('activityList').style.display = 'none';
+            document.getElementById('noActivities').style.display = 'block';
+            showMsg('Impossible de charger votre historique pour le moment. Rechargez la page.', 'error');
           }
         );
     }

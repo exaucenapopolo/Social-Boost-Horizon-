@@ -502,7 +502,6 @@
       border-color: var(--wallet-primary);
     }
 
-    /* Action distincte de la vérification : ouvrir une réclamation AshTech Pay. */
     .btn-claim {
       display: inline-flex;
       align-items: center;
@@ -523,6 +522,44 @@
       background: var(--wallet-secondary);
       color: #111827;
       border-color: var(--wallet-secondary);
+    }
+    .btn-message {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 220px;
+      margin-top: 5px;
+      padding: 6px 10px;
+      border: 1px solid rgba(77,166,255,.35);
+      border-radius: 11px;
+      background: rgba(77,166,255,.10);
+      color: #8dcaff;
+      font: inherit;
+      font-size: .72rem;
+      font-weight: 700;
+      line-height: 1.35;
+      text-align: left;
+      cursor: pointer;
+    }
+    .btn-message:hover { background: rgba(77,166,255,.18); }
+    .support-message-copy {
+      margin: 0;
+      padding: 15px;
+      border: 1px solid var(--glass-border);
+      border-radius: 14px;
+      background: rgba(255,255,255,.04);
+      color: var(--text-light);
+      font-size: .9rem;
+      line-height: 1.75;
+      text-align: left;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .support-message-meta {
+      margin: -8px 0 12px;
+      color: var(--text-light);
+      font-size: .76rem;
+      text-align: left;
     }
 
     .modal {
@@ -817,7 +854,7 @@
     <div class="activities-container" data-aos="fade-up" data-aos-delay="300">
       <div class="activities-header" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:10px;"><i class="fa-solid fa-clock-rotate-left fa-lg"></i><h2>Activités récentes</h2></div>
-        <span class="activities-helper">Signalez le dépôt concerné depuis son activité.</span>
+        <span class="activities-helper">Consultez, vérifiez ou signalez chaque recharge depuis son activité.</span>
       </div>
       <div class="activities-list" id="activityList">
         <div style="text-align:center;padding:20px;"><i class="fa-solid fa-spinner fa-spin"></i> Chargement…</div>
@@ -855,6 +892,17 @@
       <button type="button" id="rechargeClaimSubmit" class="claim-submit" disabled>
         <i class="fa-solid fa-paper-plane"></i> Envoyer la réclamation
       </button>
+    </div>
+  </div>
+
+  <div class="modal" id="supportMessageModal" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="supportMessageTitle">
+      <h3 id="supportMessageTitle"><i class="fa-solid fa-envelope-open-text"></i> Message du support</h3>
+      <p class="support-message-meta" id="supportMessageReference"></p>
+      <div class="support-message-copy" id="supportMessageBody"></div>
+      <div class="modal-actions">
+        <button type="button" class="modal-close" id="supportMessageClose">Fermer</button>
+      </div>
     </div>
   </div>
 
@@ -965,7 +1013,7 @@
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
 
-  <script src="/balance-sync.js?v=20261215-wallet"></script>
+  <script src="/balance-sync.js?v=20261217-wallet"></script>
 <script>
     document.addEventListener("DOMContentLoaded", function () {
       if (typeof AOS !== 'undefined') AOS.init({ duration: 800, once: true, offset: 100 });
@@ -1359,7 +1407,7 @@
 
       function readWalletAmount(rawValue) {
         const value = Number(rawValue ?? 0);
-        return Number.isFinite(value) && value > 0 ? value : 0;
+        return Number.isFinite(value) ? value : 0;
       }
 
       function resolveWalletCurrency(countryValue) {
@@ -1411,7 +1459,11 @@
             userCountry = currentUserData.country || currentUserData.countryIso || 'Cameroun';
             userCurrency = resolveWalletCurrency(userCountry);
 
-            const mainBalance = readWalletAmount(balance);
+            // Même lecture du champ users/{uid}.balance que le tableau de bord.
+            const sharedBalance = typeof window.SBHBalance.read === 'function'
+              ? window.SBHBalance.read(currentUserData)
+              : balance;
+            const mainBalance = readWalletAmount(sharedBalance);
             const referralBalance = readWalletAmount(currentUserData.referralBalance);
             const withdrawalBalance = readWalletAmount(currentUserData.withdrawalBalance);
             currentReferralBalance = referralBalance;
@@ -1440,138 +1492,366 @@
         }
       });
 
-      // FONCTION PRINCIPALE MODIFIÉE : Chargement unifié de l'historique + bouton Vérifier
-      async function loadActivities() {
+      // Historique unifié : chaque partenaire garde sa vérification côté serveur.
+      let supportMessagesByReference = new Map();
+      const walletAutoVerification = new Map();
+      const WALLET_AUTO_DELAYS = [2500, 8000, 15000, 30000, 45000];
+
+      function walletTimestampMs(value) {
+        if (!value) return 0;
+        try {
+          if (typeof value.toDate === 'function') return value.toDate().getTime();
+          if (value instanceof Date) return value.getTime();
+          if (typeof value === 'number') return value < 1000000000000 ? value * 1000 : value;
+          if (typeof value === 'object') {
+            const seconds = value.seconds ?? value._seconds;
+            if (Number.isFinite(Number(seconds))) return Number(seconds) * 1000;
+          }
+          const parsed = new Date(value).getTime();
+          return Number.isFinite(parsed) ? parsed : 0;
+        } catch (_) { return 0; }
+      }
+
+      function normalizeWalletProviderStatus(provider, payload) {
+        const raw = String(provider === 'swychr' ? (payload.finalStatus || payload.status || '') : (payload.status || '')).trim().toLowerCase();
+        if (['success', 'successful', 'completed', 'confirmed', 'validated', 'paid', '1'].includes(raw)) return 'CONFIRMED';
+        if (['failed', 'expired', 'cancelled', 'canceled', 'reversed', 'rejected', 'error', '-1', '2'].includes(raw)) return 'FAILED';
+        return 'PENDING';
+      }
+
+      async function requestWalletProviderVerification(provider, reference) {
+        const user = auth.currentUser;
+        if (!user) throw new Error('Reconnectez-vous pour vérifier cette transaction.');
+        const token = await user.getIdToken();
+        let response;
+        if (provider === 'swychr') {
+          response = await fetch('/api/confirm-swychr?transactionId=' + encodeURIComponent(reference), {
+            method: 'GET',
+            cache: 'no-store',
+            headers: { 'Authorization': 'Bearer ' + token, 'Cache-Control': 'no-store' }
+          });
+        } else {
+          const endpoints = {
+            fapshi: '/api/fapshi-check-status',
+            nelsiuspay: '/api/nelsiuspay/status',
+            ashtechpay: '/api/ashtechpay/status'
+          };
+          const endpoint = endpoints[provider];
+          if (!endpoint) throw new Error('Type de transaction non reconnu.');
+          const body = provider === 'fapshi' ? { transId: reference } : { reference };
+          response = await fetch(endpoint, {
+            method: 'POST',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+            body: JSON.stringify(body)
+          });
+        }
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || payload.success === false || payload.error) {
+          throw new Error(payload.error || 'La vérification du paiement a échoué.');
+        }
+        return { status: normalizeWalletProviderStatus(provider, payload), payload };
+      }
+
+      async function verifyWalletTransaction(provider, reference, button, silent = false) {
+        const originalHtml = button ? button.innerHTML : '';
+        if (button) {
+          button.disabled = true;
+          button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Vérification…';
+        }
+        try {
+          const result = await requestWalletProviderVerification(provider, reference);
+          if (!silent) {
+            if (result.status === 'CONFIRMED') showNotification('Paiement confirmé. Votre solde est actualisé.', 'success');
+            else if (result.status === 'FAILED') showNotification('Paiement échoué. Vous pouvez le signaler au support.', 'error');
+            else showNotification('Paiement toujours en attente. La vérification automatique continue.', 'info');
+          }
+          if (result.status !== 'PENDING') walletAutoVerification.delete(provider + ':' + reference);
+          await loadActivities({ skipAutoVerification: true });
+          return result.status;
+        } catch (error) {
+          if (!silent) showNotification(error.message || 'Impossible de vérifier le paiement.', 'error');
+          console.warn('[Wallet] Vérification de transaction différée:', provider, reference, error.message);
+          return null;
+        } finally {
+          if (button) {
+            button.disabled = false;
+            button.innerHTML = originalHtml;
+          }
+        }
+      }
+
+      function scheduleWalletAutoVerification(item) {
+        const provider = item.__provider;
+        const reference = String(item.__id || '');
+        const key = provider + ':' + reference;
+        if (!provider || !reference) return;
+        const createdAt = Number(item.__ts || 0);
+        if (!createdAt || Date.now() - createdAt > 24 * 60 * 60 * 1000) return;
+        let state = walletAutoVerification.get(key);
+        if (!state) {
+          state = { attempt: 0, timer: null, inFlight: false };
+          walletAutoVerification.set(key, state);
+        }
+        if (state.timer || state.inFlight || state.attempt >= WALLET_AUTO_DELAYS.length) return;
+        state.timer = setTimeout(async () => {
+          state.timer = null;
+          state.inFlight = true;
+          state.attempt += 1;
+          const result = await requestWalletProviderVerification(provider, reference).catch(error => {
+            console.warn('[Wallet] Contrôle automatique différé:', provider, reference, error.message);
+            return null;
+          });
+          state.inFlight = false;
+          if (result && result.status !== 'PENDING') {
+            walletAutoVerification.delete(key);
+            await loadActivities({ skipAutoVerification: true });
+          } else if (state.attempt < WALLET_AUTO_DELAYS.length) {
+            scheduleWalletAutoVerification(item);
+          } else {
+            walletAutoVerification.delete(key);
+          }
+        }, WALLET_AUTO_DELAYS[state.attempt]);
+      }
+
+      function openWalletSupportMessage(reference) {
+        const claim = supportMessagesByReference.get(String(reference));
+        if (!claim) return;
+        const messageParts = [];
+        if (String(claim.customerMessage || '').trim()) messageParts.push(String(claim.customerMessage).trim());
+        if (String(claim.adminNote || '').trim()) messageParts.push('Note de traitement :\n' + String(claim.adminNote).trim());
+        const body = document.getElementById('supportMessageBody');
+        const referenceEl = document.getElementById('supportMessageReference');
+        if (body) body.textContent = messageParts.join('\n\n') || 'Aucun message détaillé n’est disponible.';
+        if (referenceEl) referenceEl.textContent = 'Référence : ' + reference;
+        const modal = document.getElementById('supportMessageModal');
+        if (modal) {
+          modal.classList.add('active');
+          modal.setAttribute('aria-hidden', 'false');
+        }
+      }
+
+      function reportWalletPayment(reference, amount, currency) {
+        const message = 'Bonjour, je souhaite signaler une recharge qui n’a pas été créditée. Référence : ' +
+          reference + '. Montant : ' + amount + ' ' + (currency || 'FCFA') +
+          '. Merci de vérifier cette opération sur mon compte Social Boost Horizon.';
+        window.open('https://wa.me/237652205768?text=' + encodeURIComponent(message), '_blank', 'noopener,noreferrer');
+      }
+
+      const supportMessageModal = document.getElementById('supportMessageModal');
+      document.getElementById('supportMessageClose')?.addEventListener('click', () => {
+        supportMessageModal?.classList.remove('active');
+        supportMessageModal?.setAttribute('aria-hidden', 'true');
+      });
+      supportMessageModal?.addEventListener('click', event => {
+        if (event.target === supportMessageModal) {
+          supportMessageModal.classList.remove('active');
+          supportMessageModal.setAttribute('aria-hidden', 'true');
+        }
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && supportMessageModal?.classList.contains('active')) {
+          supportMessageModal.classList.remove('active');
+          supportMessageModal.setAttribute('aria-hidden', 'true');
+        }
+      });
+
+      activityList?.addEventListener('click', event => {
+        const verifyButton = event.target.closest('[data-verify-provider]');
+        if (verifyButton) {
+          verifyWalletTransaction(
+            verifyButton.getAttribute('data-verify-provider') || '',
+            decodeURIComponent(verifyButton.getAttribute('data-verify-reference') || ''),
+            verifyButton,
+            false
+          );
+          return;
+        }
+        const messageButton = event.target.closest('[data-support-message-reference]');
+        if (messageButton) {
+          openWalletSupportMessage(decodeURIComponent(messageButton.getAttribute('data-support-message-reference') || ''));
+          return;
+        }
+        const reportButton = event.target.closest('[data-wallet-report-reference]');
+        if (reportButton) {
+          reportWalletPayment(
+            decodeURIComponent(reportButton.getAttribute('data-wallet-report-reference') || ''),
+            reportButton.getAttribute('data-wallet-report-amount') || '0',
+            reportButton.getAttribute('data-wallet-report-currency') || 'FCFA'
+          );
+        }
+      });
+
+      async function loadActivities(options = {}) {
         if (!currentUid) return;
         activityList.innerHTML = '<div style="text-align:center;padding:20px;"><i class="fas fa-spinner fa-spin"></i> Chargement...</div>';
         try {
-          const all = [];
-          const adminAdjustmentsPromise = (async () => {
+          const readCollection = async collectionName => {
             try {
-              const token = await auth.currentUser.getIdToken();
-              const response = await fetch('/api/wallet/admin-adjustments', {
+              return await db.collection(collectionName).where('userId', '==', currentUid).limit(100).get();
+            } catch (error) {
+              console.warn('[Wallet] Historique ' + collectionName + ' indisponible:', error.message);
+              return null;
+            }
+          };
+          const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+          const readEndpoint = async endpoint => {
+            try {
+              const response = await fetch(endpoint, {
+                cache: 'no-store',
                 headers: { 'Authorization': 'Bearer ' + token, 'Cache-Control': 'no-store' }
               });
               const payload = await response.json().catch(() => ({}));
-              if (!response.ok || !payload.success) return [];
-              return Array.isArray(payload.activities) ? payload.activities : [];
+              if (!response.ok || !payload.success) throw new Error(payload.error || 'Réponse serveur indisponible.');
+              return payload;
             } catch (error) {
-              console.warn('[Wallet] Historique des ajustements administrateur indisponible:', error.message);
-              return [];
+              console.warn('[Wallet] Historique serveur ' + endpoint + ' indisponible:', error.message);
+              return null;
             }
-          })();
+          };
 
-          // 1. Chargement de fapshiTransactions
-          const trans = await db.collection('fapshiTransactions').where('userId', '==', currentUid).limit(100).get();
-          trans.forEach(d => { const data = d.data(); all.push({ __id: d.id, __ts: data.date?.toDate?.()?.getTime() || 0, __type: 'transaction', ...data }); });
-          
-          // 2. Chargement de recharges
-          const recharges = await db.collection('recharges').where('userId', '==', currentUid).limit(100).get();
-          recharges.forEach(d => { const data = d.data(); all.push({ __id: d.id, __ts: data.createdAt?.toDate?.()?.getTime() || 0, __type: 'recharge', ...data }); });
+          const [fapshiSnapshot, rechargeSnapshot, swychrSnapshot, nelsiusHistory,
+            ashtechHistory, claimsPayload, adminAdjustmentsPayload] = await Promise.all([
+            readCollection('fapshiTransactions'),
+            readCollection('recharges'),
+            readCollection('transactions'),
+            readEndpoint('/api/nelsiuspay/history'),
+            readEndpoint('/api/ashtechpay/history'),
+            readEndpoint('/api/ashtechpay/claims'),
+            readEndpoint('/api/wallet/admin-adjustments')
+          ]);
 
-          // 3. Chargement de la collection transactions (Swychr)
-          const swychrTrans = await db.collection('transactions').where('userId', '==', currentUid).limit(100).get();
-          swychrTrans.forEach(d => {
-            const data = d.data();
-            let timestamp = 0;
-            if (data.createdAt) {
-              if (typeof data.createdAt.toDate === 'function') {
-                timestamp = data.createdAt.toDate().getTime();
-              } else {
-                timestamp = new Date(data.createdAt).getTime();
-              }
-            }
-            all.push({ __id: d.id, __ts: timestamp, __type: 'swychr', ...data });
-          });
-
-          // 4. Chargement sécurisé de l'historique du moyen de paiement via le backend
-          const ashtechToken = await auth.currentUser.getIdToken();
-          const ashtechHistoryResponse = await fetch('https://socialboosthorizon.com/api/ashtechpay/history', {
-            headers: { 'Authorization': 'Bearer ' + ashtechToken }
-          });
-          const ashtechHistory = await ashtechHistoryResponse.json().catch(() => ({}));
-          if (!ashtechHistoryResponse.ok || !ashtechHistory.success) {
-            throw new Error(ashtechHistory.error || 'Impossible de charger cet historique de recharge.');
-          }
-          (ashtechHistory.transactions || []).forEach(item => {
-            all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'ashtechpay', ...item });
-          });
-
-          // Les décisions du support sont relues depuis le serveur pour rester visibles sur tous les appareils.
-          const claimsByReference = new Map();
-          try {
-            const claimsResponse = await fetch('https://socialboosthorizon.com/api/ashtechpay/claims', {
-              headers: { 'Authorization': 'Bearer ' + ashtechToken, 'Cache-Control': 'no-store' }
+          const all = [];
+          if (fapshiSnapshot) fapshiSnapshot.forEach(doc => {
+            const data = doc.data() || {};
+            all.push({
+              __id: doc.id,
+              __ts: walletTimestampMs(data.dateInitiated || data.createdAt || data.date),
+              __type: 'transaction',
+              ...data
             });
-            const claimsPayload = await claimsResponse.json().catch(() => ({}));
-            if (claimsResponse.ok && claimsPayload.success && Array.isArray(claimsPayload.claims)) {
-              claimsPayload.claims.forEach(claim => {
-                if (claim.transactionReference) claimsByReference.set(String(claim.transactionReference), claim);
-              });
-            } else if (!claimsResponse.ok) {
-              console.warn('[Wallet] Réponses des réclamations indisponibles:', claimsPayload.error || claimsResponse.status);
-            }
-          } catch (claimReadError) {
-            console.warn('[Wallet] Lecture des réclamations indisponible:', claimReadError.message);
+          });
+          if (rechargeSnapshot) rechargeSnapshot.forEach(doc => {
+            const data = doc.data() || {};
+            all.push({ __id: doc.id, __ts: walletTimestampMs(data.createdAt || data.date), __type: 'recharge', ...data });
+          });
+          if (swychrSnapshot) swychrSnapshot.forEach(doc => {
+            const data = doc.data() || {};
+            all.push({ __id: doc.id, __ts: walletTimestampMs(data.createdAt || data.date), __type: 'swychr', ...data });
+          });
+          if (nelsiusHistory && Array.isArray(nelsiusHistory.transactions)) {
+            nelsiusHistory.transactions.forEach(item => {
+              all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'nelsiuspay', ...item });
+            });
+          }
+          if (ashtechHistory && Array.isArray(ashtechHistory.transactions)) {
+            ashtechHistory.transactions.forEach(item => {
+              all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'ashtechpay', ...item });
+            });
           }
 
-          const adminAdjustments = await adminAdjustmentsPromise;
-          adminAdjustments.forEach(item => {
-            all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'admin_adjustment', ...item });
-          });
+          supportMessagesByReference = new Map();
+          if (claimsPayload && Array.isArray(claimsPayload.claims)) {
+            claimsPayload.claims.forEach(claim => {
+              if (claim.transactionReference) supportMessagesByReference.set(String(claim.transactionReference), claim);
+            });
+          }
 
-          // Tri combiné décroissant (plus récent au plus ancien)
-          all.sort((a,b) => b.__ts - a.__ts);
-          
-          if (all.length === 0) { activityList.innerHTML = '<div style="text-align:center;padding:40px;"><i class="fa-regular fa-clock"></i><p>Aucune activité</p></div>'; return; }
-          
+          if (adminAdjustmentsPayload && Array.isArray(adminAdjustmentsPayload.activities)) {
+            adminAdjustmentsPayload.activities.forEach(item => {
+              all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'admin_adjustment', ...item });
+            });
+          }
+
+          all.sort((a, b) => Number(b.__ts || 0) - Number(a.__ts || 0));
+          if (!all.length) {
+            activityList.innerHTML = '<div style="text-align:center;padding:40px;"><i class="fa-regular fa-clock"></i><p>Aucune activité</p></div>';
+            return;
+          }
+
           activityList.innerHTML = '';
-          all.slice(0, 20).forEach(item => {
-            let icon = 'fa-arrow-down', label = 'Transaction', amount = 0, status = 'Succès', typeClass = 'type-recharge', amountClass = 'positive', iconClass = 'recharge';
+          const pendingForAutoCheck = [];
+          all.slice(0, 30).forEach(item => {
+            let icon = 'fa-arrow-down';
+            let label = 'Transaction';
+            let amount = 0;
+            let status = 'Succès';
+            let typeClass = 'type-recharge';
+            let amountClass = 'positive';
+            let iconClass = 'recharge';
             let statusClass = 'status-success';
             let isPending = false;
+            let isFailed = false;
+            let provider = '';
 
             if (item.__type === 'transaction') {
-              amount = item.amount || 0;
-              label = item.label || 'Transaction';
-              if ((item.type || '').toLowerCase().includes('transfert')) { icon = 'fa-arrow-right-arrow-left'; iconClass = 'transfert'; typeClass = 'type-transfert'; }
-              else if ((item.type || '').toLowerCase().includes('retrait')) { icon = 'fa-arrow-up'; iconClass = 'retrait'; amountClass = 'negative'; typeClass = 'type-retrait'; }
-              
-              const st = (item.status || '').toLowerCase();
-              if (st === 'pending') { status = 'En attente'; statusClass = 'status-pending'; typeClass = 'type-pending'; isPending = true; }
-              else if (st === 'failed') { status = 'Échoué'; statusClass = 'status-failed'; typeClass = 'type-failed'; }
-              
-            } else if (item.__type === 'recharge') {
-              amount = item.amount || 0;
-              label = `Recharge ${item.method || ''}`;
-              icon = 'fa-plus-circle';
-              
-              const st = (item.status || '').toLowerCase();
-              if (st === 'pending') { status = 'En attente'; statusClass = 'status-pending'; typeClass = 'type-pending'; isPending = true; }
-              else if (st === 'validated') { status = 'Validé'; statusClass = 'status-success'; }
-              
-            } else if (item.__type === 'swychr') {
-              amount = item.amountXAF || item.amount || 0;
-              label = item.label || 'Recharge Swychr';
-              icon = 'fa-plus-circle';
-              iconClass = 'recharge';
-              typeClass = 'type-recharge';
-              amountClass = 'positive';
-              
-              const st = (item.status || '').toLowerCase();
-              if (st === 'pending' || st === 'in_progress') {
-                status = 'En attente';
-                statusClass = 'status-pending';
-                typeClass = 'type-pending';
-                isPending = true;
-              } else if (st === 'success' || st === 'completed' || st === 'validated') {
-                status = 'Validé';
-                statusClass = 'status-success';
-              } else if (st === 'failed' || st === 'cancelled') {
-                status = 'Échoué';
-                statusClass = 'status-failed';
-                typeClass = 'type-failed';
+              amount = Number(item.amountXAF ?? item.amount ?? item.amountConfirmed ?? 0);
+              const kind = String(item.type || item.label || '').toLowerCase();
+              if (kind.includes('transfert')) {
+                label = item.label || 'Transfert de fonds';
+                icon = 'fa-arrow-right-arrow-left'; iconClass = 'transfert'; typeClass = 'type-transfert';
+              } else if (kind.includes('retrait')) {
+                label = item.label || 'Retrait';
+                icon = 'fa-arrow-up'; iconClass = 'retrait'; amountClass = 'negative'; typeClass = 'type-retrait';
+              } else if (item.fapshiTransId || item.dateInitiated || item.checkoutUrl || String(item.description || '').toLowerCase().includes('recharge')) {
+                provider = 'fapshi';
+                label = 'Recharge';
+                const st = String(item.status || 'PENDING').toUpperCase();
+                isFailed = ['FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(st);
+                isPending = !isFailed && !['CONFIRMED', 'SUCCESSFUL', 'SUCCESS', 'COMPLETED'].includes(st);
+                status = isFailed ? 'Échoué' : isPending ? 'En attente' : 'Validé';
+                statusClass = isFailed ? 'status-failed' : isPending ? 'status-pending' : 'status-success';
+                typeClass = isFailed ? 'type-failed' : isPending ? 'type-pending' : 'type-recharge';
+                icon = 'fa-plus-circle';
+              } else {
+                label = item.label || 'Transaction';
               }
+            } else if (item.__type === 'recharge') {
+              amount = Number(item.amount || 0);
+              label = 'Recharge';
+              icon = 'fa-plus-circle';
+              const st = String(item.status || '').toLowerCase();
+              isFailed = ['failed', 'expired', 'cancelled', 'canceled'].includes(st);
+              isPending = ['pending', 'initiated', 'in_progress', 'processing'].includes(st);
+              status = isFailed ? 'Échoué' : isPending ? 'En attente' : 'Validé';
+              statusClass = isFailed ? 'status-failed' : isPending ? 'status-pending' : 'status-success';
+              typeClass = isFailed ? 'type-failed' : isPending ? 'type-pending' : 'type-recharge';
+            } else if (item.__type === 'swychr') {
+              provider = 'swychr';
+              amount = Number(item.amountXAF ?? item.amount ?? 0);
+              label = 'Recharge';
+              icon = 'fa-plus-circle';
+              const st = String(item.status || '').toLowerCase();
+              isFailed = ['failed', 'cancelled', 'canceled', 'expired', 'rejected', 'error'].includes(st);
+              isPending = !isFailed && !['success', 'successful', 'completed', 'validated', 'confirmed', 'paid'].includes(st);
+              status = isFailed ? 'Échoué' : isPending ? 'En attente' : 'Validé';
+              statusClass = isFailed ? 'status-failed' : isPending ? 'status-pending' : 'status-success';
+              typeClass = isFailed ? 'type-failed' : isPending ? 'type-pending' : 'type-recharge';
+              amountClass = 'positive';
+            } else if (item.__type === 'nelsiuspay') {
+              provider = 'nelsiuspay';
+              amount = Number(item.creditedAmountXAF ?? item.amountXAF ?? 0);
+              label = 'Recharge';
+              icon = 'fa-plus-circle';
+              const st = String(item.status || '').toUpperCase();
+              isFailed = ['FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(st);
+              isPending = !isFailed && !['CONFIRMED', 'SUCCESS', 'SUCCESSFUL', 'COMPLETED'].includes(st);
+              status = isFailed ? 'Échoué' : isPending ? 'En attente' : 'Validé';
+              statusClass = isFailed ? 'status-failed' : isPending ? 'status-pending' : 'status-success';
+              typeClass = isFailed ? 'type-failed' : isPending ? 'type-pending' : 'type-recharge';
+              amountClass = 'positive';
+            } else if (item.__type === 'ashtechpay') {
+              provider = 'ashtechpay';
+              amount = Number(item.creditedAmountXAF ?? 0);
+              label = 'Recharge';
+              icon = 'fa-plus-circle';
+              const st = String(item.status || '').toUpperCase();
+              isFailed = ['FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(st);
+              isPending = !isFailed && !['CONFIRMED', 'SUCCESS', 'SUCCESSFUL', 'COMPLETED'].includes(st);
+              status = isFailed ? 'Échoué' : isPending ? (st === 'OTP_REQUIRED' ? 'Validation requise' : 'En attente') : 'Validé';
+              statusClass = isFailed ? 'status-failed' : isPending ? 'status-pending' : 'status-success';
+              typeClass = isFailed ? 'type-failed' : isPending ? 'type-pending' : 'type-recharge';
+              amountClass = 'positive';
             } else if (item.__type === 'admin_adjustment') {
               amount = Number(item.signedAmountXAF || 0);
               label = amount >= 0 ? 'Solde augmenté par l’administration' : 'Solde diminué par l’administration';
@@ -1581,76 +1861,93 @@
               amountClass = amount >= 0 ? 'positive' : 'negative';
               status = 'Effectué';
               statusClass = 'status-success';
-            } else if (item.__type === 'ashtechpay') {
-              amount = Number(item.creditedAmountXAF || 0);
-              label = 'Recharge Afrique & cryptomonnaie · ' + (item.countryName || item.countryCode || '');
-              icon = 'fa-bolt';
-              iconClass = 'recharge';
-              typeClass = 'type-recharge';
-              amountClass = 'positive';
-              const st = String(item.status || '').toLowerCase();
-              if (st === 'confirmed') {
-                status = 'Validé';
-                statusClass = 'status-success';
-              } else if (st === 'failed') {
-                status = 'Échoué';
-                statusClass = 'status-failed';
-                typeClass = 'type-failed';
-              } else {
-                status = st === 'otp_required' ? 'Code requis' : 'En attente';
-                statusClass = 'status-pending';
-                typeClass = 'type-pending';
-                isPending = true;
-              }
             }
-            
-            let dateStr = item.__ts ? new Date(item.__ts).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+
+            if (provider && isPending && pendingForAutoCheck.length < 5) {
+              pendingForAutoCheck.push({ __provider: provider, __id: item.__id, __ts: item.__ts });
+            }
+
+            const dateStr = item.__ts ? new Date(Number(item.__ts)).toLocaleDateString('fr-FR', {
+              day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+            }) : '';
+            const safeDate = escapeWalletText(dateStr);
+            let extraDate = '';
             if (item.__type === 'admin_adjustment') {
               const reason = escapeWalletText(item.reason || 'Motif non renseigné');
-              const before = item.balanceBefore == null ? '' : ' · Avant : ' + formatCurrency(item.balanceBefore);
-              const after = item.balanceAfter == null ? '' : ' · Après : ' + formatCurrency(item.balanceAfter);
-              dateStr += '<br><span style="font-size:.75rem;opacity:.78">Motif : ' + reason + before + after + '</span>';
+              const before = item.balanceBefore == null ? '' : ' · Avant : ' + escapeWalletText(formatCurrency(item.balanceBefore));
+              const after = item.balanceAfter == null ? '' : ' · Après : ' + escapeWalletText(formatCurrency(item.balanceAfter));
+              extraDate = '<br><span style="font-size:.75rem;opacity:.78">Motif : ' + reason + before + after + '</span>';
             }
-            
-            // Construction du lien de vérification si en attente
-            let verifyLink = '';
-            if (isPending) {
-              const verifyUrl = item.__type === 'ashtechpay'
-                ? 'ashtechpay.html?reference=' + encodeURIComponent(item.__id)
-                : 'https://socialboosthorizon.com/payment-success.html?transactionId=' + encodeURIComponent(item.__id) + '&source=' + encodeURIComponent(item.__type);
-              verifyLink = `<a href="${verifyUrl}" class="btn-verify" target="_blank"><i class="fas fa-check-circle"></i> Vérifier</a>`;
-            }
-            const claimRecord = item.__type === 'ashtechpay' ? claimsByReference.get(String(item.__id || item.id || '')) : null;
-            const claimButton=item.__type==='ashtechpay'&&!claimRecord&&String(item.status||'').toUpperCase()!=='CONFIRMED'
-              ?`<button type="button" class="btn-claim" data-claim-reference="${encodeURIComponent(String(item.__id||''))}"><i class="fas fa-headset"></i> Signaler</button>`
-              :'';
-            const claimStatusLabel = claimRecord ? (String(claimRecord.status || 'pending').toLowerCase() === 'approved' ? 'Réclamation acceptée' : String(claimRecord.status || 'pending').toLowerCase() === 'rejected' ? 'Réclamation refusée' : 'Réclamation reçue · En cours de traitement') : '';
-            const claimResponseText = claimRecord ? (claimRecord.customerMessage || claimRecord.adminNote || (claimRecord.status === 'pending' ? 'Votre preuve a bien été transmise. Vous recevrez la réponse ici et par e-mail.' : 'La décision du support est disponible.')) : '';
-            const claimStatusHtml = claimRecord ? `<div class="wallet-claim-response" style="grid-column:1/-1;margin-top:9px;padding:11px 12px;border:1px solid rgba(0,212,170,.22);border-radius:10px;background:rgba(0,212,170,.07);font-size:.78rem;line-height:1.6;"><strong style="display:block;margin-bottom:4px;color:#00D4AA;">${claimStatusLabel}</strong><div style="white-space:pre-wrap;overflow-wrap:anywhere;color:rgba(255,255,255,.82);">${escapeWalletText(claimResponseText)}</div>${Number(claimRecord.acceptedAmountXAF||0)>0?'<div style="margin-top:5px;color:#34d399;">Montant crédité : '+Number(claimRecord.acceptedAmountXAF).toLocaleString('fr-FR')+' FCFA</div>':''}${claimRecord.customerEmailStatus==='sent'?'<div style="margin-top:5px;color:rgba(255,255,255,.7);">Un e-mail du support a été envoyé à votre adresse.</div>':claimRecord.customerEmailStatus==='failed'?'<div style="margin-top:5px;color:#fca5a5;">Le message e-mail n’a pas pu être envoyé. Le support peut vous répondre à nouveau.</div>':''}</div>` : '';
 
-            const div = document.createElement('div');
-            div.className = `activity-item ${typeClass}`;
-            const formattedAmount = item.__type === 'ashtechpay' && !item.creditedAmountXAF
-              ? Number(item.requestedAmount || 0).toLocaleString('fr-FR') + ' ' + (item.requestedCurrency || item.currency || '')
-              : formatCurrency(Math.abs(amount));
+            const verifyButton = provider && isPending
+              ? '<button type="button" class="btn-verify" data-verify-provider="' + provider +
+                '" data-verify-reference="' + encodeURIComponent(String(item.__id || '')) +
+                '"><i class="fas fa-check-circle"></i> Vérifier</button>'
+              : '';
+
+            const claimRecord = provider === 'ashtechpay' ? supportMessagesByReference.get(String(item.__id || '')) : null;
+            const hasSupportMessage = Boolean(claimRecord &&
+              (String(claimRecord.customerMessage || '').trim() || String(claimRecord.adminNote || '').trim()));
+            const claimStatusLabel = claimRecord
+              ? (String(claimRecord.status || 'pending').toLowerCase() === 'approved'
+                  ? 'Réclamation traitée'
+                  : String(claimRecord.status || 'pending').toLowerCase() === 'rejected'
+                    ? 'Réclamation refusée'
+                    : 'Réclamation reçue · En cours de traitement')
+              : '';
+            const supportMessageButton = hasSupportMessage
+              ? '<button type="button" class="btn-message" data-support-message-reference="' +
+                encodeURIComponent(String(item.__id || '')) +
+                '"><i class="fa-solid fa-envelope-open-text"></i> Vous avez un message du support</button>'
+              : '';
+            const claimStatusHtml = claimRecord
+              ? '<small style="color:var(--text-light);font-size:.7rem;">' + escapeWalletText(claimStatusLabel) + '</small>' + supportMessageButton
+              : '';
+
+            let claimButton = '';
+            if (provider && isFailed) {
+              if (provider === 'ashtechpay' && !claimRecord) {
+                claimButton = '<button type="button" class="btn-claim" data-claim-reference="' +
+                  encodeURIComponent(String(item.__id || '')) +
+                  '"><i class="fas fa-headset"></i> Signaler</button>';
+              } else if (provider !== 'ashtechpay') {
+                const currency = item.requestedCurrency || item.currency || 'FCFA';
+                const reportAmount = item.requestedAmount ?? item.amountXAF ?? item.amount ?? amount;
+                claimButton = '<button type="button" class="btn-claim" data-wallet-report-reference="' +
+                  encodeURIComponent(String(item.__id || '')) + '" data-wallet-report-amount="' +
+                  escapeWalletText(String(reportAmount)) + '" data-wallet-report-currency="' +
+                  escapeWalletText(String(currency)) +
+                  '"><i class="fas fa-headset"></i> Signaler</button>';
+              }
+            }
+
+            let formattedAmount = formatCurrency(Math.abs(amount));
+            if (provider === 'ashtechpay' && !item.creditedAmountXAF && item.requestedAmount != null) {
+              formattedAmount = Number(item.requestedAmount).toLocaleString('fr-FR') + ' ' +
+                escapeWalletText(item.requestedCurrency || item.currency || '');
+            }
             const sign = amountClass === 'positive' ? '+' : '-';
-            div.innerHTML = `
-              <div class="activity-icon ${iconClass}"><i class="fa-solid ${icon}"></i></div>
-              <div class="activity-content">
-                <div class="activity-label">${label}</div>
-                <div class="activity-date">${dateStr}</div>
-              </div>
-              <div class="activity-right">
-                <div class="activity-amount ${amountClass}">${sign} ${formattedAmount}</div>
-                <span class="activity-status ${statusClass}">${status}</span>
-                ${verifyLink}
-                ${claimButton}
-                ${claimStatusHtml}
-              </div>
-            `;
+            const div = document.createElement('div');
+            div.className = 'activity-item ' + typeClass;
+            div.innerHTML =
+              '<div class="activity-icon ' + iconClass + '"><i class="fa-solid ' + icon + '"></i></div>' +
+              '<div class="activity-content">' +
+                '<div class="activity-label">' + escapeWalletText(label) + '</div>' +
+                '<div class="activity-date">' + safeDate + extraDate + '</div>' +
+              '</div>' +
+              '<div class="activity-right">' +
+                '<div class="activity-amount ' + amountClass + '">' + sign + ' ' + escapeWalletText(formattedAmount) + '</div>' +
+                '<span class="activity-status ' + statusClass + '">' + status + '</span>' +
+                verifyButton + claimButton + claimStatusHtml +
+              '</div>';
             activityList.appendChild(div);
           });
-        } catch(e) { activityList.innerHTML = `<div style="color:#FF6B6B;">Erreur: ${e.message}</div>`; }
+
+          if (!options.skipAutoVerification) pendingForAutoCheck.forEach(scheduleWalletAutoVerification);
+        } catch (error) {
+          console.error('[Wallet] Erreur chargement activités:', error);
+          activityList.innerHTML = '<div style="color:#FF6B6B;">Impossible de charger les activités pour le moment. Réessayez.</div>';
+        }
       }
     });
   </script>

@@ -2842,6 +2842,29 @@ app.post('/api/nelsiuspay/status', checkAuth, async (req, res) => {
   }
 });
 
+app.get('/api/nelsiuspay/history', checkAuth, async (req, res) => {
+  const uid = req.user.uid;
+  try {
+    const collection = db.collection('paymentTransactions');
+    let snapshot;
+    try {
+      snapshot = await collection.where('userId', '==', uid).orderBy('createdAt', 'desc').limit(100).get();
+    } catch (orderedQueryError) {
+      console.warn('[NelsiusPay] Historique sans tri Firestore:', orderedQueryError.message);
+      snapshot = await collection.where('userId', '==', uid).limit(100).get();
+    }
+    const transactions = snapshot.docs.map(doc => {
+      const data = doc.data() || {};
+      return { id: doc.id, ...data, createdAtMs: getTimestampMs(data.createdAt || data.dateInitiated) };
+    }).sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
+    res.set('Cache-Control', 'no-store, private');
+    return res.json({ success: true, transactions });
+  } catch (error) {
+    console.error('[NelsiusPay] Historique utilisateur:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger les recharges internationales.' });
+  }
+});
+
 app.post('/api/nelsiuspay/webhook', async (req, res) => {
   const event = req.body?.event;
   const data  = req.body?.data;
