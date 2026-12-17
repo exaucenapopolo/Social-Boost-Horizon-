@@ -158,17 +158,124 @@ function localDateKey(date = new Date()) {
 
 async function checkAuth(req, res, next) {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ success: false, error: 'Token manquant' });
-  }
-  const token = authHeader.split(' ')[1];
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return res.status(401).json({ success: false, error: 'Token manquant' });
   try {
-    req.user = await admin.auth().verifyIdToken(token);
+    req.user = await admin.auth().verifyIdToken(authHeader.split(' ')[1]);
     next();
   } catch (error) {
     return res.status(403).json({ success: false, error: 'Token invalide ou expiré' });
   }
 }
+
+// Historique utilisateur par requêtes d'égalité simples uniquement.
+// Pas de orderBy Firestore et donc pas d'index composite requis.
+const WALLET_OWNER_FIELDS = ['userId', 'uid', 'user_id', 'userID', 'customerUid', 'customerId', 'clientId', 'userUid'];
+async function getOwnedWalletDocuments(collectionName, uid, perFieldLimit = 150) {
+  const collection = db.collection(collectionName);
+  const results = await Promise.all(WALLET_OWNER_FIELDS.map(async field => {
+    try {
+      const snapshot = await collection.where(field, '==', uid).limit(perFieldLimit).get();
+      return { ok: true, docs: snapshot.docs };
+    } catch (error) {
+      console.warn('[Wallet history] ' + collectionName + '.' + field + ':', error.message);
+      return { ok: false, docs: [] };
+    }
+  }));
+  const documents = new Map();
+  results.forEach(result => result.docs.forEach(doc => {
+    const data = doc.data() || {};
+    if (WALLET_OWNER_FIELDS.some(field => String(data[field] || '') === String(uid))) documents.set(doc.id, doc);
+  }));
+  if (documents.size === 0 && results.every(result => !result.ok)) {
+    const snapshot = await collection.get();
+    snapshot.docs.forEach(doc => {
+      const data = doc.data() || {};
+      if (WALLET_OWNER_FIELDS.some(field => String(data[field] || '') === String(uid))) documents.set(doc.id, doc);
+    });
+  }
+  return [...documents.values()];
+}
+
+app.get('/api/wallet/profile', checkAuth, async (req, res) => {
+  try {
+    const userDoc = await db.collection('users').doc(req.user.uid).get();
+    if (!userDoc.exists) return res.status(404).json({ success: false, error: 'Profil utilisateur introuvable.' });
+    const data = userDoc.data() || {};
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.json({ success: true, profile: {
+      balance: data.balance == null ? 0 : data.balance,
+      referralBalance: data.referralBalance == null ? 0 : data.referralBalance,
+      withdrawalBalance: data.withdrawalBalance == null ? 0 : data.withdrawalBalance,
+      paymentPhone: data.paymentPhone || '',
+      phone: data.phone || '',
+      country: data.country || '',
+      countryIso: data.countryIso || '',
+      countryCode: data.countryCode || '',
+      settings: data.settings || {},
+      username: data.username || data.name || data.displayName || '',
+      email: data.email || req.user.email || ''
+    }});
+  } catch (error) {
+    console.error('[Wallet profile] Lecture:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger votre portefeuille.' });
+  }
+});
+
+app.put('/api/wallet/payment-phone', checkAuth, async (req, res) => {
+  const phone = String(req.body?.paymentPhone || '').replace(/\D/g, '');
+  if (!/^\d{9,13}$/.test(phone)) return res.status(400).json({ success: false, error: 'Numéro invalide (9 à 13 chiffres).' });
+  try {
+    await db.collection('users').doc(req.user.uid).set({ paymentPhone: phone, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+    res.set('Cache-Control', 'no-store, private');
+    return res.json({ success: true, paymentPhone: phone });
+  } catch (error) {
+    console.error('[Wallet profile] Enregistrement du numéro:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible d’enregistrer votre numéro de recharge.' });
+  }
+});
+
+app.get('/api/wallet/payment-history', checkAuth, async (req, res) => {
+  const sources = [
+    { collection: 'fapshiTransactions', provider: 'fapshi' },
+    { collection: 'transactions', provider: 'swychr' },
+    { collection: 'paymentTransactions', provider: 'nelsiuspay' },
+    { collection: 'ashtechpayTransactions', provider: 'ashtechpay' },
+    { collection: 'recharges', provider: 'recharge' },
+    { collection: 'rechargements', provider: 'recharge' },
+    { collection: 'payments', provider: 'recharge' }
+  ];
+  try {
+    const groups = await Promise.all(sources.map(async source => {
+      const docs = await getOwnedWalletDocuments(source.collection, req.user.uid);
+      return docs.map(doc => {
+        const data = doc.data() || {};
+        const createdAt = data.createdAt || data.dateInitiated || data.created_at || data.dateCreated || data.timestamp || data.date || data.paidAt || null;
+        return { id: doc.id, collectionName: source.collection, providerKey: source.provider, ...data, createdAtMs: getTimestampMs(createdAt) };
+      });
+    }));
+    const activities = groups.flat().sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.json({ success: true, activities, total: activities.length });
+  } catch (error) {
+    console.error('[Wallet history] Lecture unifiée:', error.stack || error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger les activités récentes.' });
+  }
+});
+
+app.get('/api/fapshi/history', checkAuth, async (req, res) => {
+  try {
+    const docs = await getOwnedWalletDocuments('fapshiTransactions', req.user.uid);
+    const transactions = docs.map(doc => {
+      const data = doc.data() || {};
+      return { id: doc.id, ...data, createdAtMs: getTimestampMs(data.dateInitiated || data.createdAt || data.date) };
+    }).sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.json({ success: true, transactions, total: transactions.length });
+  } catch (error) {
+    console.error('[Fapshi] Historique utilisateur:', error.stack || error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger votre historique de paiement.' });
+  }
+});
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date().toISOString() });

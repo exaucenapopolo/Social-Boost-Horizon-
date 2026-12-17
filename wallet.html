@@ -1009,11 +1009,10 @@
   <footer><p>© 2026 Social Boost Horizon · <a href="dashboard.html">Assistance</a> · <a href="privacy.html">Confidentialité</a></p></footer>
 
   <script src="https://cdn.jsdelivr.net/npm/aos@2.3.4/dist/aos.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
-
-  <script src="/balance-sync.js?v=20261217-wallet"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+  <script src="/balance-sync.js?v=20261217-shared-2"></script>
 <script>
     document.addEventListener("DOMContentLoaded", function () {
       if (typeof AOS !== 'undefined') AOS.init({ duration: 800, once: true, offset: 100 });
@@ -1044,55 +1043,7 @@
       // ════════════════════════════════════════════════
       // LOGIQUE DE CONVERSION DE DEVISES (copiée de dashboard.html)
       // ════════════════════════════════════════════════
-      const CURRENCY_CONFIG = {
-        'cm': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇨🇲' },
-        'ga': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇬🇦' },
-        'cg': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇨🇬' },
-        'td': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇹🇩' },
-        'cf': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇨🇫' },
-        'gq': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇬🇶' },
-        'sn': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇸🇳' },
-        'ci': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇨🇮' },
-        'ml': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇲🇱' },
-        'bf': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇧🇫' },
-        'bj': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇧🇯' },
-        'tg': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇹🇬' },
-        'ne': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇳🇪' },
-        'gw': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇬🇼' },
-        'cd': { code:'CDF', symbol:'FC', rate:4.27, flag:'🇨🇩' },
-        'gh': { code:'GHS', symbol:'GH₵', rate:0.024, flag:'🇬🇭' },
-        'ng': { code:'NGN', symbol:'₦', rate:2.44, flag:'🇳🇬' },
-        'ke': { code:'KES', symbol:'KSh', rate:0.20, flag:'🇰🇪' },
-        'ug': { code:'UGX', symbol:'USh', rate:5.64, flag:'🇺🇬' },
-        'tz': { code:'TZS', symbol:'TSh', rate:3.81, flag:'🇹🇿' },
-        'rw': { code:'RWF', symbol:'FRw', rate:1.98, flag:'🇷🇼' },
-        'zm': { code:'ZMW', symbol:'ZK', rate:0.041, flag:'🇿🇲' },
-        'mw': { code:'MWK', symbol:'MK', rate:2.67, flag:'🇲🇼' },
-        'Cameroun': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇨🇲' },
-        'Gabon': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇬🇦' },
-        'Congo': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇨🇬' },
-        'Congo Brazzaville': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇨🇬' },
-        'Tchad': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇹🇩' },
-        'Centrafrique': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇨🇫' },
-        'Guinée Équatoriale': { code:'XAF', symbol:'FCFA', rate:1, flag:'🇬🇶' },
-        'Sénégal': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇸🇳' },
-        "Côte d'Ivoire": { code:'XOF', symbol:'FCFA', rate:1, flag:'🇨🇮' },
-        'Mali': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇲🇱' },
-        'Burkina Faso': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇧🇫' },
-        'Bénin': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇧🇯' },
-        'Togo': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇹🇬' },
-        'Niger': { code:'XOF', symbol:'FCFA', rate:1, flag:'🇳🇪' },
-        'RD Congo': { code:'CDF', symbol:'FC', rate:4.27, flag:'🇨🇩' },
-        'RDC': { code:'CDF', symbol:'FC', rate:4.27, flag:'🇨🇩' },
-        'Ghana': { code:'GHS', symbol:'GH₵', rate:0.024, flag:'🇬🇭' },
-        'Nigeria': { code:'NGN', symbol:'₦', rate:2.44, flag:'🇳🇬' },
-        'Nigéria': { code:'NGN', symbol:'₦', rate:2.44, flag:'🇳🇬' },
-        'Kenya': { code:'KES', symbol:'KSh', rate:0.20, flag:'🇰🇪' },
-        'Ouganda': { code:'UGX', symbol:'USh', rate:5.64, flag:'🇺🇬' },
-        'Rwanda': { code:'RWF', symbol:'FRw', rate:1.98, flag:'🇷🇼' },
-        'Zambie': { code:'ZMW', symbol:'ZK', rate:0.041, flag:'🇿🇲' }
-      };
-
+      const CURRENCY_CONFIG = window.SBHBalance.CURRENCY_CONFIG;
       let userCountry = 'Cameroun';
       let userCurrency = CURRENCY_CONFIG['Cameroun'];
 
@@ -1131,11 +1082,18 @@
       let currentPhone = '';
       function updatePhoneUI(phone) { currentPhone = phone || ''; paymentPhoneDisplay.innerText = phone ? phone : 'Non défini'; }
       async function savePhoneNumber(phone) {
-        if(!currentUid) return;
-        if(!phone.match(/^\d{9,13}$/)) throw new Error('Numéro invalide (9 à 13 chiffres)');
-        await db.collection('users').doc(currentUid).update({ paymentPhone: phone });
-        currentUserData.paymentPhone = phone;
-        updatePhoneUI(phone);
+        if (!currentUid || !auth.currentUser) throw new Error('Reconnectez-vous pour enregistrer votre numéro.');
+        if (!/^\d{9,13}$/.test(phone)) throw new Error('Numéro invalide (9 à 13 chiffres)');
+        const token = await auth.currentUser.getIdToken();
+        const response = await fetch('/api/wallet/payment-phone', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+          body: JSON.stringify({ paymentPhone: phone })
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !result.success) throw new Error(result.error || 'Impossible d’enregistrer le numéro.');
+        currentUserData = { ...(currentUserData || {}), paymentPhone: result.paymentPhone || phone };
+        updatePhoneUI(result.paymentPhone || phone);
         showNotification('Numéro de recharge mis à jour', 'success');
       }
 
@@ -1411,16 +1369,42 @@
       }
 
       function resolveWalletCurrency(countryValue) {
-        const country = String(countryValue || 'Cameroun').trim();
-        if (CURRENCY_CONFIG[country]) return CURRENCY_CONFIG[country];
-        const normalized = country.toLowerCase();
-        if (CURRENCY_CONFIG[normalized]) return CURRENCY_CONFIG[normalized];
-        const match = Object.entries(CURRENCY_CONFIG).find(([name]) => name.toLowerCase() === normalized);
-        return match ? match[1] : CURRENCY_CONFIG['Cameroun'];
+        return window.SBHBalance.resolveCurrency(countryValue || 'Cameroun');
       }
 
-      // Même source et même écoute Firestore que le tableau de bord :
-      // users/{uid}.balance, users/{uid}.referralBalance, users/{uid}.withdrawalBalance.
+      // Même document et mêmes champs users/{uid} que le tableau de bord.
+      // La lecture serveur initialise l'affichage même si l'écoute Firestore du navigateur échoue.
+      function applyWalletProfile(profile) {
+        if (!profile) return;
+        currentUserData = { ...(currentUserData || {}), ...profile };
+        userCountry = profile.country || profile.countryIso || profile.countryCode || 'Cameroun';
+        userCurrency = resolveWalletCurrency(userCountry);
+        const mainBalance = readWalletAmount(window.SBHBalance.read(currentUserData));
+        const referralBalance = readWalletAmount(currentUserData.referralBalance);
+        const withdrawalBalance = readWalletAmount(currentUserData.withdrawalBalance);
+        currentReferralBalance = referralBalance;
+        currentWithdrawalBalance = withdrawalBalance;
+        if (mainBalanceEl) mainBalanceEl.textContent = formatCurrency(mainBalance);
+        if (referralBalanceEl) referralBalanceEl.textContent = formatCurrency(referralBalance);
+        if (withdrawalBalanceEl) withdrawalBalanceEl.textContent = formatCurrency(withdrawalBalance);
+        document.getElementById('transferFunds').disabled = !(referralBalance > 0);
+        document.getElementById('withdrawFunds').disabled = !(withdrawalBalance >= 1000);
+        updatePhoneUI(profile.paymentPhone || '');
+      }
+
+      async function loadWalletProfileFromServer(user) {
+        const token = await user.getIdToken();
+        const response = await fetch('/api/wallet/profile', {
+          cache: 'no-store',
+          headers: { 'Authorization': 'Bearer ' + token, 'Cache-Control': 'no-store' }
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.success || !payload.profile) {
+          throw new Error(payload.error || 'Le profil du portefeuille est indisponible.');
+        }
+        applyWalletProfile(payload.profile);
+      }
+
       auth.onAuthStateChanged(user => {
         if (unsubscribeWalletUser) {
           unsubscribeWalletUser();
@@ -1432,56 +1416,24 @@
         }
         currentUid = user.uid;
         document.getElementById('welcome').innerText =
-          'Bienvenue ' + (user.email?.split('@')[0] || '') + ' sur votre portefeuille';
+          'Bienvenue ' + (user.email?.split('@')[0] || '');
 
-        if (!window.SBHBalance || typeof window.SBHBalance.subscribe !== 'function') {
-          showNotification('Le service de lecture du portefeuille est indisponible. Rechargez la page.', 'error');
-          return;
-        }
+        loadWalletProfileFromServer(user).catch(error => {
+          console.error('[Wallet] Profil serveur indisponible:', error);
+          showNotification(error.message || 'Impossible de charger le profil.', 'error');
+        });
 
-        unsubscribeWalletUser = window.SBHBalance.subscribe(
-          db,
-          currentUid,
-          ({ exists, data, balance }) => {
-            if (!exists) {
-              currentUserData = null;
-              currentReferralBalance = 0;
-              currentWithdrawalBalance = 0;
-              if (mainBalanceEl) mainBalanceEl.textContent = formatCurrency(0);
-              if (referralBalanceEl) referralBalanceEl.textContent = formatCurrency(0);
-              if (withdrawalBalanceEl) withdrawalBalanceEl.textContent = formatCurrency(0);
-              document.getElementById('transferFunds').disabled = true;
-              document.getElementById('withdrawFunds').disabled = true;
-              return;
-            }
-
-            currentUserData = data || {};
-            userCountry = currentUserData.country || currentUserData.countryIso || 'Cameroun';
-            userCurrency = resolveWalletCurrency(userCountry);
-
-            // Même lecture du champ users/{uid}.balance que le tableau de bord.
-            const sharedBalance = typeof window.SBHBalance.read === 'function'
-              ? window.SBHBalance.read(currentUserData)
-              : balance;
-            const mainBalance = readWalletAmount(sharedBalance);
-            const referralBalance = readWalletAmount(currentUserData.referralBalance);
-            const withdrawalBalance = readWalletAmount(currentUserData.withdrawalBalance);
-            currentReferralBalance = referralBalance;
-            currentWithdrawalBalance = withdrawalBalance;
-
-            if (mainBalanceEl) mainBalanceEl.textContent = formatCurrency(mainBalance);
-            if (referralBalanceEl) referralBalanceEl.textContent = formatCurrency(referralBalance);
-            if (withdrawalBalanceEl) withdrawalBalanceEl.textContent = formatCurrency(withdrawalBalance);
-
-            document.getElementById('transferFunds').disabled = !(referralBalance > 0);
-            document.getElementById('withdrawFunds').disabled = !(withdrawalBalance >= 1000);
-            updatePhoneUI(currentUserData.paymentPhone || '');
-          },
-          error => {
-            console.error('[Wallet] Lecture du solde impossible:', error);
-            showNotification('Impossible de charger les soldes. Vérifiez votre connexion.', 'error');
+        if (window.SBHBalance && typeof window.SBHBalance.subscribe === 'function') {
+          try {
+            unsubscribeWalletUser = window.SBHBalance.subscribe(
+              db, currentUid,
+              ({ exists, data }) => { if (exists) applyWalletProfile(data || {}); },
+              error => console.error('[Wallet] Écoute Firestore indisponible:', error)
+            );
+          } catch (error) {
+            console.error('[Wallet] Initialisation du listener:', error);
           }
-        );
+        }
         loadActivities();
       });
 
@@ -1686,78 +1638,54 @@
         if (!currentUid) return;
         activityList.innerHTML = '<div style="text-align:center;padding:20px;"><i class="fas fa-spinner fa-spin"></i> Chargement...</div>';
         try {
-          const readCollection = async collectionName => {
-            try {
-              return await db.collection(collectionName).where('userId', '==', currentUid).limit(100).get();
-            } catch (error) {
-              console.warn('[Wallet] Historique ' + collectionName + ' indisponible:', error.message);
-              return null;
-            }
-          };
-          const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+          const user = auth.currentUser;
+          if (!user) throw new Error('Reconnectez-vous pour consulter vos activités.');
+          const token = await user.getIdToken();
           const readEndpoint = async endpoint => {
-            try {
-              const response = await fetch(endpoint, {
-                cache: 'no-store',
-                headers: { 'Authorization': 'Bearer ' + token, 'Cache-Control': 'no-store' }
-              });
-              const payload = await response.json().catch(() => ({}));
-              if (!response.ok || !payload.success) throw new Error(payload.error || 'Réponse serveur indisponible.');
-              return payload;
-            } catch (error) {
-              console.warn('[Wallet] Historique serveur ' + endpoint + ' indisponible:', error.message);
-              return null;
-            }
+            const response = await fetch(endpoint, {
+              cache: 'no-store',
+              headers: { 'Authorization': 'Bearer ' + token, 'Cache-Control': 'no-store' }
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.success) throw new Error(payload.error || 'Impossible de charger les activités.');
+            return payload;
           };
 
-          const [fapshiSnapshot, rechargeSnapshot, swychrSnapshot, nelsiusHistory,
-            ashtechHistory, claimsPayload, adminAdjustmentsPayload] = await Promise.all([
-            readCollection('fapshiTransactions'),
-            readCollection('recharges'),
-            readCollection('transactions'),
-            readEndpoint('/api/nelsiuspay/history'),
-            readEndpoint('/api/ashtechpay/history'),
-            readEndpoint('/api/ashtechpay/claims'),
-            readEndpoint('/api/wallet/admin-adjustments')
+          const [historyPayload, claimsPayload, adminAdjustmentsPayload] = await Promise.all([
+            readEndpoint('/api/wallet/payment-history'),
+            readEndpoint('/api/ashtechpay/claims').catch(error => {
+              console.warn('[Wallet] Messages du support indisponibles:', error.message);
+              return { claims: [] };
+            }),
+            readEndpoint('/api/wallet/admin-adjustments').catch(error => {
+              console.warn('[Wallet] Ajustements administrateur indisponibles:', error.message);
+              return { activities: [] };
+            })
           ]);
 
-          const all = [];
-          if (fapshiSnapshot) fapshiSnapshot.forEach(doc => {
-            const data = doc.data() || {};
-            all.push({
-              __id: doc.id,
-              __ts: walletTimestampMs(data.dateInitiated || data.createdAt || data.date),
-              __type: 'transaction',
-              ...data
-            });
-          });
-          if (rechargeSnapshot) rechargeSnapshot.forEach(doc => {
-            const data = doc.data() || {};
-            all.push({ __id: doc.id, __ts: walletTimestampMs(data.createdAt || data.date), __type: 'recharge', ...data });
-          });
-          if (swychrSnapshot) swychrSnapshot.forEach(doc => {
-            const data = doc.data() || {};
-            all.push({ __id: doc.id, __ts: walletTimestampMs(data.createdAt || data.date), __type: 'swychr', ...data });
-          });
-          if (nelsiusHistory && Array.isArray(nelsiusHistory.transactions)) {
-            nelsiusHistory.transactions.forEach(item => {
-              all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'nelsiuspay', ...item });
-            });
-          }
-          if (ashtechHistory && Array.isArray(ashtechHistory.transactions)) {
-            ashtechHistory.transactions.forEach(item => {
-              all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'ashtechpay', ...item });
-            });
-          }
+          const typeByCollection = {
+            fapshiTransactions: 'transaction',
+            transactions: 'swychr',
+            paymentTransactions: 'nelsiuspay',
+            ashtechpayTransactions: 'ashtechpay',
+            recharges: 'recharge',
+            rechargements: 'recharge',
+            payments: 'recharge'
+          };
+          const all = (Array.isArray(historyPayload.activities) ? historyPayload.activities : []).map(item => ({
+            ...item,
+            __id: item.id,
+            __ts: Number(item.createdAtMs || 0),
+            __type: typeByCollection[item.collectionName] || 'recharge'
+          }));
 
           supportMessagesByReference = new Map();
-          if (claimsPayload && Array.isArray(claimsPayload.claims)) {
+          if (Array.isArray(claimsPayload.claims)) {
             claimsPayload.claims.forEach(claim => {
               if (claim.transactionReference) supportMessagesByReference.set(String(claim.transactionReference), claim);
             });
           }
-
-          if (adminAdjustmentsPayload && Array.isArray(adminAdjustmentsPayload.activities)) {
+          if (Array.isArray(adminAdjustmentsPayload.activities)) {
             adminAdjustmentsPayload.activities.forEach(item => {
               all.push({ __id: item.id, __ts: Number(item.createdAtMs || 0), __type: 'admin_adjustment', ...item });
             });
@@ -1923,8 +1851,13 @@
 
             let formattedAmount = formatCurrency(Math.abs(amount));
             if (provider === 'ashtechpay' && !item.creditedAmountXAF && item.requestedAmount != null) {
-              formattedAmount = Number(item.requestedAmount).toLocaleString('fr-FR') + ' ' +
-                escapeWalletText(item.requestedCurrency || item.currency || '');
+              const requestedCurrency = String(item.requestedCurrency || item.currency || '').toUpperCase();
+              const requestedConfig = Object.values(CURRENCY_CONFIG).find(config => config.code === requestedCurrency);
+              const requestedAmount = Number(item.requestedAmount || 0);
+              const requestedAmountXAF = requestedConfig && requestedConfig.rate
+                ? requestedAmount / requestedConfig.rate
+                : requestedAmount;
+              formattedAmount = formatCurrency(requestedAmountXAF);
             }
             const sign = amountClass === 'positive' ? '+' : '-';
             const div = document.createElement('div');

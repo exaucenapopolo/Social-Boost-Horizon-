@@ -524,9 +524,9 @@
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/aos@2.3.4/dist/aos.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
 
   <script>
     AOS.init({ duration: 600, once: true });
@@ -540,7 +540,7 @@
       messagingSenderId: "43658165639",
       appId:             "1:43658165639:web:b8f492dc6a25cd12fc6722"
     };
-    firebase.initializeApp(firebaseConfig);
+    if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
     const auth = firebase.auth();
     const db   = firebase.firestore();
 
@@ -838,49 +838,58 @@
       }).join('');
     }
 
-    // Tri côté client (dateInitiated / createdAt / date) pour ne pas exclure les anciennes transactions.
-    function loadRecentActivities(userId) {
-      document.getElementById('activitiesLoading').style.display = 'block';
-      document.getElementById('activityList').style.display = 'none';
-      document.getElementById('noActivities').style.display = 'none';
-      if (unsubscribeActivities) unsubscribeActivities();
+    // Historique Fapshi lu par Firebase Admin côté serveur.
+    // Requête d'égalité simple et tri hors Firestore : aucun index composite.
+    let activityLoadSequence = 0;
+    async function loadRecentActivities(userId) {
+      const requestId = ++activityLoadSequence;
+      const loadingEl = document.getElementById('activitiesLoading');
+      const listEl = document.getElementById('activityList');
+      const noActivitiesEl = document.getElementById('noActivities');
+      loadingEl.style.display = 'block';
+      listEl.style.display = 'none';
+      noActivitiesEl.style.display = 'none';
 
-      unsubscribeActivities = db.collection('fapshiTransactions')
-        .where('userId', '==', userId)
-        .limit(100)
-        .onSnapshot(
-          snapshot => {
-            const transactions = [];
-            snapshot.forEach(doc => transactions.push({ id: doc.id, ...doc.data() }));
-            transactions.sort((a, b) =>
-              timestampToMs(b.dateInitiated || b.createdAt || b.date) -
-              timestampToMs(a.dateInitiated || a.createdAt || a.date)
-            );
-            renderActivities(transactions.slice(0, 30));
-            const pending = transactions.filter(tx => {
-              const s = String(tx.status || '').toUpperCase();
-              return !['CONFIRMED', 'SUCCESSFUL', 'SUCCESS', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(s);
-            });
-            document.getElementById('paymentReturnBanner').style.display = pending.length ? 'flex' : 'none';
-            pending.slice(0, 5).forEach(tx => scheduleFapshiAutoVerification(tx.id));
-            transactions.forEach(tx => {
-              const key = String(tx.id || '');
-              const s = String(tx.status || '').toUpperCase();
-              if (['CONFIRMED', 'SUCCESSFUL', 'SUCCESS', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(s)) {
-                if (fapshiAutoTimers.has(key)) clearTimeout(fapshiAutoTimers.get(key));
-                fapshiAutoTimers.delete(key);
-                fapshiAutoAttempts.delete(key);
-              }
-            });
-          },
-          err => {
-            console.error('Erreur listener activités:', err);
-            document.getElementById('activitiesLoading').style.display = 'none';
-            document.getElementById('activityList').style.display = 'none';
-            document.getElementById('noActivities').style.display = 'block';
-            showMsg('Impossible de charger votre historique pour le moment. Rechargez la page.', 'error');
-          }
+      try {
+        if (!currentUser) throw new Error('Reconnectez-vous pour consulter vos paiements.');
+        const token = await currentUser.getIdToken();
+        const response = await fetch('/api/fapshi/history', {
+          cache: 'no-store',
+          headers: { 'Authorization': 'Bearer ' + token, 'Cache-Control': 'no-store' }
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.success) throw new Error(payload.error || 'Impossible de récupérer votre historique.');
+        if (requestId !== activityLoadSequence) return;
+
+        const transactions = Array.isArray(payload.transactions) ? payload.transactions : [];
+        transactions.sort((a, b) =>
+          Number(b.createdAtMs || timestampToMs(b.dateInitiated || b.createdAt || b.date)) -
+          Number(a.createdAtMs || timestampToMs(a.dateInitiated || a.createdAt || a.date))
         );
+        renderActivities(transactions.slice(0, 30));
+        const pending = transactions.filter(tx => {
+          const status = String(tx.status || '').toUpperCase();
+          return !['CONFIRMED', 'SUCCESSFUL', 'SUCCESS', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(status);
+        });
+        document.getElementById('paymentReturnBanner').style.display = pending.length ? 'flex' : 'none';
+        pending.slice(0, 5).forEach(tx => scheduleFapshiAutoVerification(tx.id));
+        transactions.forEach(tx => {
+          const key = String(tx.id || '');
+          const status = String(tx.status || '').toUpperCase();
+          if (['CONFIRMED', 'SUCCESSFUL', 'SUCCESS', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'REVERSED'].includes(status)) {
+            if (fapshiAutoTimers.has(key)) clearTimeout(fapshiAutoTimers.get(key));
+            fapshiAutoTimers.delete(key);
+            fapshiAutoAttempts.delete(key);
+          }
+        });
+      } catch (error) {
+        if (requestId !== activityLoadSequence) return;
+        console.error('[Fapshi] Historique indisponible:', error);
+        loadingEl.style.display = 'none';
+        listEl.style.display = 'none';
+        noActivitiesEl.style.display = 'block';
+        noActivitiesEl.textContent = 'Impossible de charger l’historique. ' + (error.message || 'Réessayez.');
+      }
     }
 
     // ── Charger les données utilisateur ──
