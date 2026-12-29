@@ -1517,32 +1517,17 @@
       <div class="alert-content" id="alertContent"></div>
     </div>
 
-    <!-- STATS (4 cartes — les visiteurs ont été retirés) -->
+    <!-- STATISTIQUES BOUTIQUE -->
     <div class="stats-grid">
-      <div class="stat-card">
-        <div class="stat-card-icon accent"><i class="fas fa-receipt"></i></div>
-        <div class="stat-card-label">Commandes</div>
-        <div class="stat-card-value" id="statOrders">—</div>
-        <div class="stat-card-sub" id="statOrdersSub">Sur les 100 dernières</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-card-icon success"><i class="fas fa-coins"></i></div>
-        <div class="stat-card-label">Gains totaux</div>
-        <div class="stat-card-value" id="statRecentProfit">—</div>
-        <div class="stat-card-sub">Profit cumulé</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-card-icon teal"><i class="fas fa-calendar-check"></i></div>
-        <div class="stat-card-label">Ce mois-ci</div>
-        <div class="stat-card-value" id="statMonthProfit">—</div>
-        <div class="stat-card-sub">Gains du mois</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-card-icon info"><i class="fas fa-store"></i></div>
-        <div class="stat-card-label">Boutique</div>
-        <div class="stat-card-value sm" id="statStoreStatus">—</div>
-        <div class="stat-card-sub" id="statStoreSub">Statut</div>
-      </div>
+      <div class="stat-card"><div class="stat-card-icon accent"><i class="fas fa-receipt"></i></div><div class="stat-card-label">Commandes</div><div class="stat-card-value" id="statOrders">—</div><div class="stat-card-sub" id="statOrdersSub">Commandes totales</div></div>
+      <div class="stat-card"><div class="stat-card-icon info"><i class="fas fa-eye"></i></div><div class="stat-card-label">Visites</div><div class="stat-card-value" id="statVisits">—</div><div class="stat-card-sub">Visites enregistrées</div></div>
+      <div class="stat-card"><div class="stat-card-icon teal"><i class="fas fa-users"></i></div><div class="stat-card-label">Clients</div><div class="stat-card-value" id="statCustomers">—</div><div class="stat-card-sub">Clients ayant commandé</div></div>
+      <div class="stat-card"><div class="stat-card-icon info"><i class="fas fa-coins"></i></div><div class="stat-card-label">Chiffre d’affaires</div><div class="stat-card-value" id="statRevenue">—</div><div class="stat-card-sub">Ventes boutique</div></div>
+      <div class="stat-card"><div class="stat-card-icon success"><i class="fas fa-chart-line"></i></div><div class="stat-card-label">Gains totaux</div><div class="stat-card-value" id="statRecentProfit">—</div><div class="stat-card-sub">Profit cumulé</div></div>
+      <div class="stat-card"><div class="stat-card-icon teal"><i class="fas fa-calendar-check"></i></div><div class="stat-card-label">Ce mois-ci</div><div class="stat-card-value" id="statMonthProfit">—</div><div class="stat-card-sub">Gains du mois</div></div>
+      <div class="stat-card"><div class="stat-card-icon info"><i class="fas fa-percent"></i></div><div class="stat-card-label">Marge réelle</div><div class="stat-card-value" id="statActualMargin">—</div><div class="stat-card-sub">Profit / chiffre d’affaires</div></div>
+      <div class="stat-card"><div class="stat-card-icon accent"><i class="fas fa-sliders"></i></div><div class="stat-card-label">Marge configurée</div><div class="stat-card-value" id="statConfiguredMargin">—</div><div class="stat-card-sub">Marge de vente</div></div>
+      <div class="stat-card"><div class="stat-card-icon info"><i class="fas fa-store"></i></div><div class="stat-card-label">Boutique</div><div class="stat-card-value sm" id="statStoreStatus">—</div><div class="stat-card-sub" id="statStoreSub">Statut</div></div>
     </div>
 
     <!-- BALANCES -->
@@ -2165,6 +2150,7 @@
         const storeDoc = await db.collection('stores').doc(storeId).get();
         if (!storeDoc.exists) return;
         currentStoreData = storeDoc.data();
+        renderStats();
 
         if (currentStoreData.ownerName && currentStoreData.ownerName.trim()) {
           storeOwnerName = currentStoreData.ownerName.trim();
@@ -2315,31 +2301,40 @@
 
     /* ==================== RENDER STATS ==================== */
     function renderStats() {
-      const now = new Date();
-      const currentMonth = now.getMonth();
-      const currentYear = now.getFullYear();
-
-      let totalProfit = 0;
-      let monthProfit = 0;
-
-      allTransactions.forEach(tx => {
-        const p = Number(tx.profit) || 0;
-        totalProfit += p;
-        if (tx.createdAt) {
-          try {
-            const d = tx.createdAt.toDate();
-            if (d.getMonth() === currentMonth && d.getFullYear() === currentYear) {
-              monthProfit += p;
-            }
-          } catch (e) {}
-        }
-      });
-
-      document.getElementById('statOrders').innerText = allTransactions.length;
-      document.getElementById('statOrdersSub').innerText =
-        allTransactions.length === 100 ? '100+ commandes' : 'Commandes totales';
+      const analytics = currentStoreData && currentStoreData.analytics ? currentStoreData.analytics : {};
+      const now = new Date(Date.now() + 60 * 60 * 1000);
+      const monthKey = now.getUTCFullYear() + '-' + String(now.getUTCMonth() + 1).padStart(2, '0');
+      let totalProfit = Number(analytics.totalProfitXAF || 0);
+      let monthProfit = Number(analytics.monthly && analytics.monthly[monthKey] && analytics.monthly[monthKey].profitXAF || 0);
+      let totalRevenue = Number(analytics.totalRevenueXAF || 0);
+      let totalOrders = Number(analytics.totalOrders || 0);
+      let totalCustomers = Number(analytics.totalCustomers || 0);
+      const totalVisits = Number(analytics.totalVisits || 0);
+      const configuredMargin = Number(currentStoreData && currentStoreData.margin || 0);
+      if (!totalOrders && allTransactions.length) totalOrders = allTransactions.length;
+      if (!totalProfit && allTransactions.length) {
+        allTransactions.forEach(tx => {
+          const profit = Number(tx.profit) || 0;
+          totalProfit += profit;
+          if (tx.createdAt) {
+            try {
+              const date = tx.createdAt.toDate();
+              if (date.getMonth() === new Date().getMonth() && date.getFullYear() === new Date().getFullYear()) monthProfit += profit;
+            } catch (e) {}
+          }
+        });
+      }
+      if (!totalRevenue && allTransactions.length) totalRevenue = allTransactions.reduce((sum, tx) => sum + Number(tx.totalPaid || tx.revenueXAF || 0), 0);
+      const actualMargin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
+      document.getElementById('statOrders').innerText = totalOrders.toLocaleString('fr-FR');
+      document.getElementById('statOrdersSub').innerText = 'Commandes suivies';
+      document.getElementById('statVisits').innerText = totalVisits.toLocaleString('fr-FR');
+      document.getElementById('statCustomers').innerText = totalCustomers.toLocaleString('fr-FR');
+      document.getElementById('statRevenue').innerText = formatFCFA(totalRevenue);
       document.getElementById('statRecentProfit').innerText = formatFCFA(totalProfit);
       document.getElementById('statMonthProfit').innerText = formatFCFA(monthProfit);
+      document.getElementById('statActualMargin').innerText = actualMargin.toFixed(2).replace('.', ',') + ' %';
+      document.getElementById('statConfiguredMargin').innerText = configuredMargin.toLocaleString('fr-FR') + ' %';
     }
 
     /* ==================== RENDER TABLE ==================== */

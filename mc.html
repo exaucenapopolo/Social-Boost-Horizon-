@@ -776,6 +776,12 @@ textarea.msg-area:focus{border-color:var(--gold)}
         <div class="stat-block"><div class="stat-label">Boutiques</div><div class="stat-value gold" id="storeCountTotal">0</div><div class="stat-sub" id="storeCountSub">Chargement…</div></div>
         <div class="stat-block"><div class="stat-label">Avec lien public</div><div class="stat-value green" id="storeCountWithUrl">0</div></div>
         <div class="stat-block"><div class="stat-label">Publiées</div><div class="stat-value blue" id="storeCountPublished">0</div></div>
+      <div class="stat-block"><div class="stat-label">Visites</div><div class="stat-value" id="storeTotalVisits">0</div></div>
+      <div class="stat-block"><div class="stat-label">Commandes</div><div class="stat-value" id="storeTotalOrders">0</div></div>
+      <div class="stat-block"><div class="stat-label">Clients</div><div class="stat-value" id="storeTotalCustomers">0</div></div>
+      <div class="stat-block"><div class="stat-label">Chiffre d’affaires</div><div class="stat-value" id="storeRevenueTotal">0 FCFA</div></div>
+      <div class="stat-block"><div class="stat-label">Profit</div><div class="stat-value" id="storeProfitTotal">0 FCFA</div></div>
+      <div class="stat-block"><div class="stat-label">Plus visitée</div><div class="stat-value" id="storeTopVisitedName">—</div><div class="stat-sub" id="storeTopVisitedCount">—</div></div>
       </div>
       <section class="section" style="padding-top:0;">
         <div class="filter-bar">
@@ -783,8 +789,8 @@ textarea.msg-area:focus{border-color:var(--gold)}
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Boutique</th><th>Propriétaire</th><th>Pays</th><th>Statut</th><th>Créée le</th><th></th></tr></thead>
-            <tbody id="storesBody"><tr><td colspan="6" class="loading">Ouvrez cette vue pour charger les boutiques.</td></tr></tbody>
+            <thead><tr><th>Boutique</th><th>Propriétaire</th><th>Pays</th><th>Visites</th><th>Commandes</th><th>Clients</th><th>CA</th><th>Profit</th><th>Marge configurée</th><th>Marge réelle</th><th>Rechargé</th><th>Nb recharges</th><th>Statut</th><th>Créée le</th><th>Actions</th></tr></thead>
+            <tbody id="storesBody"><tr><td colspan="15" class="loading">Ouvrez cette vue pour charger les boutiques.</td></tr></tbody>
           </table>
         </div>
       </section>
@@ -1193,6 +1199,7 @@ let customerCursor = null;
 let customersLoading = false;
 let customersLoadedAt = 0;
 let allStores = [];
+let storeStatsSummary = {};
 let storesLoading = false;
 let storesLoadedAt = 0;
 let allServices = [];
@@ -2785,7 +2792,7 @@ function loadMoreOrders(){loadOrders(false);}
 function filterOrders(){renderOrders();}
 function renderOrders(){
   const q=(document.getElementById('orderSearch')?.value||'').toLowerCase().trim();
-  const list=allOrders.filter(o=>{if(!q)return true;return [o.orderId,o.userId,o.userName,o.userEmail,o.serviceName,o.provider,o.collection,o.status].filter(Boolean).join(' ').toLowerCase().includes(q);});
+  const list=allOrders.filter(o=>{if(!q)return true;return [o.orderId,o.userId,o.userName,o.userEmail,o.serviceName,o.provider,o.collection,o.status,o.storeId,o.storeName,o.customerEmail].filter(Boolean).join(' ').toLowerCase().includes(q);});
   const tb=document.getElementById('ordersBody');tb.innerHTML='';
   if(!list.length){tb.innerHTML=`<tr><td colspan="14" class="loading">${q?'Aucune commande pour ces critères.':'Aucune commande chargée.'}</td></tr>`;}
   list.forEach(o=>{
@@ -2793,7 +2800,7 @@ function renderOrders(){
     const listPrice = Number(o.listPriceXAF ?? o.originalCost ?? o.originalPrice ?? o.amount ?? 0);
     const discount = Number(o.resellerDiscountAmount || 0);
     const discountRate = Number(o.resellerDiscountRate || 0);
-    tr.innerHTML=`<td style="white-space:nowrap;font-size:.78rem;color:var(--text-muted);">${esc(formatDate(o.createdAt))}</td><td><strong>${esc(o.orderId||o.id)}</strong></td><td><strong>${esc(o.userName||'Client inconnu')}</strong>${o.userId?`<br><small style="color:var(--text-dim);">${esc(o.userEmail||'')}</small>`:''}</td><td><span class="badge badge-mtp">${esc(o.provider||'—')}</span><br><small style="color:var(--text-dim);font-size:.7rem;">${esc(o.collection||'')}</small></td><td>${esc(o.serviceName||'Service')}<br><small style="color:var(--text-dim);">${esc(o.platform||'')}</small></td><td>${Number(o.quantity||0).toLocaleString('fr-FR')}</td><td style="white-space:nowrap;">${listPrice>0?listPrice.toLocaleString('fr-FR')+' FCFA':'—'}</td><td style="white-space:nowrap;">${discount>0?'-'+discount.toLocaleString('fr-FR')+' FCFA'+(discountRate>0?' ('+discountRate+'%)':''):'—'}</td><td style="white-space:nowrap;">${Number(o.providerMultiplier||0)>0?'×'+Number(o.providerMultiplier).toLocaleString('fr-FR',{maximumFractionDigits:2}):'—'}</td><td style="white-space:nowrap;font-weight:600;">${o.amount==null?'—':Number(o.amount).toLocaleString('fr-FR')+' FCFA'}${o.refunded?'<br><small class="kpi-warning">Remboursée</small>':''}</td><td style="white-space:nowrap;">${o.providerCostXAF==null?'—':Number(o.providerCostXAF).toLocaleString('fr-FR')+' FCFA'}${o.providerCostEstimated?'<br><small style="color:var(--text-dim);">estimé</small>':''}</td><td style="white-space:nowrap;">${o.grossProfitXAF==null?'—':Number(o.grossProfitXAF).toLocaleString('fr-FR')+' FCFA'}${o.profitMarginPct==null?'':`<br><small>${Number(o.profitMarginPct).toLocaleString('fr-FR')} %</small>`}${o.profitEstimated?'<br><small style="color:var(--text-dim);">estimée</small>':''}</td><td>${esc(o.status||'Inconnu')}</td><td><div class="action-row"><button class="btn btn-blue btn-sm" title="Vérifier le statut" onclick="verifyOrderStatus('${escAttr(o.collection||'')}', '${escAttr(o.id)}')"><i class="fas fa-rotate"></i></button><button class="btn btn-outline btn-sm" title="Fiche" ${!o.userId?'disabled':''} onclick="openCustomerDetail('${escAttr(o.userId||'')}')"><i class="fas fa-user"></i></button>${o.userId?`<button class="btn btn-gold btn-sm" title="Email" onclick="sendCustomerEmail('${escAttr(o.userId)}','${escAttr(o.userName||'')}','','order_feedback')"><i class="fas fa-envelope"></i></button>`:''}${o.link?`<a class="btn btn-outline btn-sm" href="${escAttr(o.link)}" target="_blank" rel="noopener" title="Ouvrir"><i class="fas fa-arrow-up-right-from-square"></i></a>`:''}</div></td>`;
+    tr.innerHTML=`<td style="white-space:nowrap;font-size:.78rem;color:var(--text-muted);">${esc(formatDate(o.createdAt))}</td><td><strong>${esc(o.orderId||o.id)}</strong></td><td><strong>${esc(o.userName||'Client inconnu')}</strong>${o.userId?`<br><small style="color:var(--text-dim);">${esc(o.userEmail||'')}</small>`:''}${o.storeId?`<br><small style="color:var(--gold);">Boutique : ${esc(o.storeName||o.storeId)} · ${esc(o.storeId)}</small><br><small>Client boutique : ${esc(o.customerEmail||'—')}</small>`:''}</td><td><span class="badge badge-mtp">${esc(o.provider||'—')}</span><br><small style="color:var(--text-dim);font-size:.7rem;">${esc(o.collection||'')}</small></td><td>${esc(o.serviceName||'Service')}<br><small style="color:var(--text-dim);">${esc(o.platform||'')}</small></td><td>${Number(o.quantity||0).toLocaleString('fr-FR')}</td><td style="white-space:nowrap;">${listPrice>0?listPrice.toLocaleString('fr-FR')+' FCFA':'—'}</td><td style="white-space:nowrap;">${discount>0?'-'+discount.toLocaleString('fr-FR')+' FCFA'+(discountRate>0?' ('+discountRate+'%)':''):'—'}</td><td style="white-space:nowrap;">${Number(o.providerMultiplier||0)>0?'×'+Number(o.providerMultiplier).toLocaleString('fr-FR',{maximumFractionDigits:2}):'—'}</td><td style="white-space:nowrap;font-weight:600;">${o.amount==null?'—':Number(o.amount).toLocaleString('fr-FR')+' FCFA'}${o.refunded?'<br><small class="kpi-warning">Remboursée</small>':''}</td><td style="white-space:nowrap;">${o.providerCostXAF==null?'—':Number(o.providerCostXAF).toLocaleString('fr-FR')+' FCFA'}${o.providerCostEstimated?'<br><small style="color:var(--text-dim);">estimé</small>':''}</td><td style="white-space:nowrap;">${o.grossProfitXAF==null?'—':Number(o.grossProfitXAF).toLocaleString('fr-FR')+' FCFA'}${o.profitMarginPct==null?'':`<br><small>${Number(o.profitMarginPct).toLocaleString('fr-FR')} %</small>`}${o.profitEstimated?'<br><small style="color:var(--text-dim);">estimée</small>':''}</td><td>${esc(o.status||'Inconnu')}</td><td><div class="action-row"><button class="btn btn-blue btn-sm" title="Vérifier le statut" onclick="verifyOrderStatus('${escAttr(o.collection||'')}', '${escAttr(o.id)}')"><i class="fas fa-rotate"></i></button><button class="btn btn-outline btn-sm" title="Fiche" ${!o.userId?'disabled':''} onclick="openCustomerDetail('${escAttr(o.userId||'')}')"><i class="fas fa-user"></i></button>${o.userId?`<button class="btn btn-gold btn-sm" title="Email" onclick="sendCustomerEmail('${escAttr(o.userId)}','${escAttr(o.userName||'')}','','order_feedback')"><i class="fas fa-envelope"></i></button>`:''}${o.link?`<a class="btn btn-outline btn-sm" href="${escAttr(o.link)}" target="_blank" rel="noopener" title="Ouvrir"><i class="fas fa-arrow-up-right-from-square"></i></a>`:''}</div></td>`;
     tb.appendChild(tr);
   });
   const total=list.reduce((sum,o)=>sum+(o.amount==null?0:Number(o.amount)),0);
@@ -2911,7 +2918,7 @@ function renderDepositsTable(){
     const tr=document.createElement('tr');
     const status=String(t.status||'UNKNOWN').toUpperCase();
     const color=status==='CONFIRMED'||status==='COMPLETED'||status==='SUCCESS'||status==='SUCCEEDED'||status==='PAID'?'var(--green)':status==='FAILED'?'var(--red)':'var(--warning)';
-    tr.innerHTML=`<td style="white-space:nowrap;font-size:.78rem;color:var(--text-muted);">${esc(formatDate(t.createdAt))}</td><td><strong>${esc(t.reference)}</strong></td><td><strong>${esc(t.userName||'Client')}</strong><br><small style="color:var(--text-dim);">${esc(t.userEmail||t.userId||'')}</small></td><td><span class="badge badge-mtp">${esc(t.provider)}</span></td><td>${Number(t.requestedAmount||0).toLocaleString('fr-FR')} ${esc(t.requestedCurrency||'')}</td><td style="font-weight:600;color:var(--green);">${t.creditedAmountXAF==null?'—':Number(t.creditedAmountXAF).toLocaleString('fr-FR')+' FCFA'}</td><td><span style="font-weight:600;color:${color};">${esc(status)}</span>${t.failureReason?'<br><small style="color:var(--text-dim);">'+esc(t.failureReason)+'</small>':''}</td><td><div class="action-row"><button class="btn btn-blue btn-sm" title="Vérifier le statut" onclick="verifyDepositStatus('${escAttr(t.source||t.provider||'')}', '${escAttr(t.id||t.reference||'')}')"><i class="fas fa-rotate"></i></button><button class="btn btn-outline btn-sm" onclick="openCustomerDetail('${escAttr(t.userId||'')}')" ${!t.userId?'disabled':''}><i class="fas fa-user"></i></button></div></td>`;
+    tr.innerHTML=`<td style="white-space:nowrap;font-size:.78rem;color:var(--text-muted);">${esc(formatDate(t.createdAt))}</td><td><strong>${esc(t.reference)}</strong></td><td><strong>${esc(t.userName||'Client')}</strong><br><small style="color:var(--text-dim);">${esc(t.userEmail||t.userId||'')}</small>${t.isStoreRecharge||t.storeId?`<br><small style="color:var(--gold);">Boutique : ${esc(t.storeName||t.storeId||'Boutique')} · ${esc(t.storeId||'')}</small><br><small>Client boutique : ${esc(t.customerEmail||t.userEmail||'—')}</small>`:''}</td><td><span class="badge badge-mtp">${esc(t.provider)}</span></td><td>${Number(t.requestedAmount||0).toLocaleString('fr-FR')} ${esc(t.requestedCurrency||'')}</td><td style="font-weight:600;color:var(--green);">${t.creditedAmountXAF==null?'—':Number(t.creditedAmountXAF).toLocaleString('fr-FR')+' FCFA'}</td><td><span style="font-weight:600;color:${color};">${esc(status)}</span>${t.failureReason?'<br><small style="color:var(--text-dim);">'+esc(t.failureReason)+'</small>':''}</td><td><div class="action-row"><button class="btn btn-blue btn-sm" title="Vérifier le statut" onclick="verifyDepositStatus('${escAttr(t.source||t.provider||'')}', '${escAttr(t.id||t.reference||'')}')"><i class="fas fa-rotate"></i></button><button class="btn btn-outline btn-sm" onclick="openCustomerDetail('${escAttr(t.userId||'')}')" ${!t.userId?'disabled':''}><i class="fas fa-user"></i></button></div></td>`;
     tb.appendChild(tr);
   }
   const confirmed=allDeposits.filter(t=>['CONFIRMED','SUCCESS','SUCCEEDED','PAID','COMPLETED'].includes(String(t.status||'').toUpperCase()));
@@ -3339,29 +3346,41 @@ async function loadStores(reset=false){
   if(storesLoading)return;
   storesLoading=true;
   const tb=document.getElementById('storesBody');
-  if(reset){allStores=[];tb.innerHTML='<tr><td colspan="6" class="loading">Chargement…</td></tr>';}
+  if(reset){allStores=[];storeStatsSummary={};tb.innerHTML='<tr><td colspan="15" class="loading">Chargement…</td></tr>';}
   try{
-    const params=new URLSearchParams({limit:'50'});
+    const params=new URLSearchParams({limit:'100'});
     const country=document.getElementById('storeCountryFilter')?.value||'';if(country)params.set('country',country);
     const d=await fetchAdmin('/stores?'+params.toString());
-    allStores=d.stores||[];storesLoadedAt=Date.now();tb.innerHTML='';
-    if(!allStores.length)tb.innerHTML='<tr><td colspan="6" class="loading">Aucune boutique.</td></tr>';
+    allStores=d.stores||[];storeStatsSummary=d.summary||{};storesLoadedAt=Date.now();tb.innerHTML='';
+    if(!allStores.length)tb.innerHTML='<tr><td colspan="15" class="loading">Aucune boutique.</td></tr>';
     allStores.forEach(s=>{
       const url=s.url||'';
       const tr=document.createElement('tr');
-      tr.innerHTML=`<td>${s.logo?`<img src="${escAttr(s.logo)}" alt="" style="width:30px;height:30px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:8px;border:1px solid var(--border);">`:''}<strong>${esc(s.name)}</strong><br><small style="color:var(--text-dim);">${esc(s.slug||s.id)}</small></td><td>${esc(s.ownerName||s.ownerEmail||'—')}<br><small style="color:var(--text-dim);">${esc(s.ownerEmail||s.ownerId||'')}</small></td><td>${esc(formatCountryLabel(s.country||s.ownerCountry)||'—')}</td><td>${esc(s.status||'—')}</td><td>${esc(formatDate(s.createdAt))}</td><td><div class="action-row">${url?`<a class="btn btn-outline btn-sm" href="${escAttr(url)}" target="_blank" rel="noopener"><i class="fas fa-arrow-up-right-from-square"></i></a>`:''}${url?`<button class="btn btn-outline btn-sm" onclick="copyText('${escAttr(url)}')"><i class="fas fa-link"></i></button>`:''}${s.ownerId&&s.ownerEmail?`<button class="btn btn-gold btn-sm" onclick="sendCustomerEmail('${escAttr(s.ownerId)}','${escAttr(s.ownerName||'Propriétaire')}','','store_owner')"><i class="fas fa-envelope"></i></button>`:''}${s.ownerId?`<button class="btn btn-outline btn-sm" onclick="openCustomerDetail('${escAttr(s.ownerId)}')"><i class="fas fa-user"></i></button>`:''}</div></td>`;
+      const money=value=>Number(value||0).toLocaleString('fr-FR')+' FCFA';
+      tr.innerHTML=`<td>${s.logo?`<img src="${escAttr(s.logo)}" alt="" style="width:30px;height:30px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:8px;border:1px solid var(--border);">`:''}<strong>${esc(s.name)}</strong><br><small style="color:var(--text-dim);">${esc(s.slug||s.id)}</small><br><small style="color:var(--text-dim);">ID : ${esc(s.id)}</small></td><td>${esc(s.ownerName||s.ownerEmail||'—')}<br><small style="color:var(--text-dim);">${esc(s.ownerEmail||s.ownerId||'')}</small></td><td>${esc(formatCountryLabel(s.country||s.ownerCountry)||'—')}</td><td>${Number(s.totalVisits||0).toLocaleString('fr-FR')}</td><td>${Number(s.totalOrders||0).toLocaleString('fr-FR')}</td><td>${Number(s.totalCustomers||0).toLocaleString('fr-FR')}</td><td>${money(s.totalRevenueXAF)}</td><td>${money(s.totalProfitXAF)}</td><td>${Number(s.configuredMarginPct||0).toLocaleString('fr-FR')} %</td><td>${Number(s.actualMarginPct||0).toFixed(2).replace('.',',')} %</td><td>${money(s.totalRechargesXAF)}</td><td>${Number(s.rechargeCount||0).toLocaleString('fr-FR')}</td><td>${esc(s.status||'—')}</td><td>${esc(formatDate(s.createdAt))}</td><td><div class="action-row">${url?`<a class="btn btn-outline btn-sm" href="${escAttr(url)}" target="_blank" rel="noopener"><i class="fas fa-arrow-up-right-from-square"></i></a>`:''}${url?`<button class="btn btn-outline btn-sm" onclick="copyText('${escAttr(url)}')"><i class="fas fa-link"></i></button>`:''}${s.ownerId&&s.ownerEmail?`<button class="btn btn-gold btn-sm" onclick="sendCustomerEmail('${escAttr(s.ownerId)}','${escAttr(s.ownerName||'Propriétaire')}','','store_owner')"><i class="fas fa-envelope"></i></button>`:''}${s.ownerId?`<button class="btn btn-outline btn-sm" onclick="openCustomerDetail('${escAttr(s.ownerId)}')"><i class="fas fa-user"></i></button>`:''}</div></td>`;
       tb.appendChild(tr);
     });
     updateStoresSummary();
-  }catch(e){tb.innerHTML=`<tr><td colspan="6" class="loading">Erreur : ${esc(e.message)}</td></tr>`;showError('Boutiques : '+e.message);}
+  }catch(e){tb.innerHTML=`<tr><td colspan="15" class="loading">Erreur : ${esc(e.message)}</td></tr>`;showError('Boutiques : '+e.message);}
   finally{storesLoading=false;}
 }
 function updateStoresSummary(){
   const total=document.getElementById('storeCountTotal');const withUrl=document.getElementById('storeCountWithUrl');const published=document.getElementById('storeCountPublished');const sub=document.getElementById('storeCountSub');
-  if(total)total.textContent=allStores.length;
+  const fmt=value=>Number(value||0).toLocaleString('fr-FR');
+  if(total)total.textContent=storeStatsSummary.total==null?allStores.length:storeStatsSummary.total;
   if(withUrl)withUrl.textContent=allStores.filter(s=>s.url).length;
   if(published)published.textContent=allStores.filter(s=>['active','published'].includes(String(s.status||'').toLowerCase())).length;
-  if(sub)sub.textContent=`${allStores.length} boutique(s)`;
+  if(sub)sub.textContent='Compteurs consolidés sur les boutiques chargées';
+  const values={
+    storeTotalVisits:storeStatsSummary.visits,
+    storeTotalOrders:storeStatsSummary.orders,
+    storeTotalCustomers:storeStatsSummary.customers,
+    storeRevenueTotal:fmt(storeStatsSummary.revenueXAF)+' FCFA',
+    storeProfitTotal:fmt(storeStatsSummary.profitXAF)+' FCFA',
+    storeTopVisitedName:storeStatsSummary.topVisited?.name||'—',
+    storeTopVisitedCount:storeStatsSummary.topVisited?fmt(storeStatsSummary.topVisited.totalVisits)+' visites':'—'
+  };
+  Object.entries(values).forEach(([id,value])=>{const el=document.getElementById(id);if(el)el.textContent=value;});
 }
 function copyAllStoreLinks(){
   const links=allStores.map(s=>s.url).filter(Boolean);

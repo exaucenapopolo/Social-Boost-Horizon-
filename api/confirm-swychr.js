@@ -87,74 +87,63 @@ module.exports = async function handler(req, res) {
         return { finalStatus: 'success', message: 'Déjà crédité' };
       }
 
-      let userRef = null;
-      let currentBalance = 0;
-      let storeCustomerRef = null;
-      let currentStoreBalance = 0;
-
       if (interpretedStatus === 'success') {
-        // Lecture de l'utilisateur global (s'il existe)
-        if (txData.userId) {
-          userRef = db.collection('users').doc(txData.userId);
+        const amountToAdd = Number(txData.amountXAF || 0);
+        if (!Number.isSafeInteger(amountToAdd) || amountToAdd <= 0) throw new Error('Montant de recharge invalide.');
+        const isStoreRecharge = txData.isStoreRecharge === true && !!txData.storeId && !!txData.email;
+        let balanceBefore = 0;
+        let balanceAfter = 0;
+        if (isStoreRecharge) {
+          const storeRef = db.collection('stores').doc(String(txData.storeId));
+          const customerEmail = String(txData.customerEmail || txData.email).trim();
+          const customerRef = storeRef.collection('customers').doc(customerEmail);
+          const [storeDoc, customerDoc] = await Promise.all([transaction.get(storeRef), transaction.get(customerRef)]);
+          if (!storeDoc.exists) throw new Error('Boutique liée à la recharge introuvable.');
+          const store = storeDoc.data() || {};
+          const ownerId = String(store.ownerId || store.userId || store.uid || store.createdBy || store.ownerUid || '');
+          if (ownerId && ownerId !== String(txData.userId || '')) throw new Error('Le propriétaire de la boutique ne correspond pas.');
+          balanceBefore = customerDoc.exists ? Number(customerDoc.data().balance || 0) : 0;
+          balanceAfter = balanceBefore + amountToAdd;
+          transaction.set(customerRef, { email: customerEmail, balance: balanceAfter, lastRechargeAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          transaction.update(storeRef, {
+            'analytics.totalRechargesXAF': admin.firestore.FieldValue.increment(amountToAdd),
+            'analytics.rechargeCount': admin.firestore.FieldValue.increment(1),
+            'analytics.lastRechargeAt': admin.firestore.FieldValue.serverTimestamp(),
+          });
+        } else if (txData.userId) {
+          const userRef = db.collection('users').doc(txData.userId);
           const userDoc = await transaction.get(userRef);
-          if (userDoc.exists) {
-            currentBalance = userDoc.data().balance || 0;
-          }
+          balanceBefore = userDoc.exists ? Number(userDoc.data().balance || 0) : 0;
+          balanceAfter = balanceBefore + amountToAdd;
+          if (userDoc.exists) transaction.set(userRef, { balance: balanceAfter }, { merge: true });
+          else transaction.set(userRef, { balance: balanceAfter }, { merge: true });
         }
-
-        // Lecture du client de la boutique
-        if (txData.storeId && txData.email) {
-          storeCustomerRef = db.collection('stores').doc(txData.storeId).collection('customers').doc(txData.email);
-          const storeCustomerDoc = await transaction.get(storeCustomerRef);
-          if (storeCustomerDoc.exists) {
-            currentStoreBalance = storeCustomerDoc.data().balance || 0;
-          }
-        }
-      }
-
-      // --- PHASE D'ÉCRITURE (SET / UPDATE) ---
-      if (interpretedStatus === 'success') {
-        const amountToAdd = Number(txData.amountXAF) || 0;
-
-        // A. Mise à jour du portefeuille global.
-        let newBalance = null;
-        if (userRef) {
-          newBalance = currentBalance + amountToAdd;
-          transaction.set(userRef, { balance: newBalance }, { merge: true });
-        }
-
-        // B. Mise à jour ou création du client de la boutique (UTILISATION DE SET AVEC MERGE)
-        if (storeCustomerRef) {
-          const newStoreBalance = currentStoreBalance + amountToAdd;
-          transaction.set(storeCustomerRef, { balance: newStoreBalance }, { merge: true });
-        }
-        
-        // C. Mise à jour du statut de la transaction
         transaction.update(txRef, {
           status: 'completed',
           verifiedBy: 'api_direct_check_success',
           paidAt: new Date().toISOString(),
-          ...(userRef ? { creditedAt: admin.firestore.FieldValue.serverTimestamp(), balanceBeforeCredit: currentBalance, balanceAfterCredit: newBalance } : {})
+          creditedAt: admin.firestore.FieldValue.serverTimestamp(),
+          balanceBeforeCredit: balanceBefore,
+          balanceAfterCredit: balanceAfter,
+          creditedWalletType: isStoreRecharge ? 'store_customer' : 'platform',
         });
-        if (userRef) {
-          const logId = 'deposit_swychr_' + crypto.createHash('sha256').update(String(transactionId)).digest('hex');
-          transaction.set(db.collection('adminOperationLogs').doc(logId), {
-            type: 'deposit_credit', category: 'recharge', action: 'Recharge Swychr créditée',
-            userId: txData.userId, amountXAF: amountToAdd, provider: 'Swychr',
-            transactionId: String(transactionId), status: 'CONFIRMED',
-            balanceBefore: currentBalance, balanceAfter: newBalance, source: 'swychr-status-check',
-            createdAt: admin.firestore.FieldValue.serverTimestamp()
-          }, { merge: true });
-        }
-        
-        console.log(`💰 SUCCÈS : Solde mis à jour avec succès !`);
+        const logId = 'deposit_swychr_' + crypto.createHash('sha256').update(String(transactionId)).digest('hex');
+        transaction.set(db.collection('adminOperationLogs').doc(logId), {
+          type: 'deposit_credit', category: 'recharge',
+          action: isStoreRecharge ? 'Recharge boutique Swychr créditée' : 'Recharge Swychr créditée',
+          userId: txData.userId || null, amountXAF: amountToAdd, provider: 'Swychr',
+          transactionId: String(transactionId), status: 'CONFIRMED',
+          balanceBefore, balanceAfter, source: 'swychr-status-check',
+          isStoreRecharge, storeId: isStoreRecharge ? txData.storeId : null,
+          storeName: isStoreRecharge ? txData.storeName || null : null,
+          storeOwnerId: isStoreRecharge ? txData.userId : null,
+          customerEmail: isStoreRecharge ? String(txData.customerEmail || txData.email).trim() : null,
+          createdAt: admin.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
+        console.log('💰 SUCCÈS : Solde mis à jour avec succès !');
         return { finalStatus: 'success', message: 'Solde mis à jour avec succès' };
-      } 
-      else if (interpretedStatus === 'failed') {
-        transaction.update(txRef, {
-          status: 'failed',
-          verifiedBy: 'api_direct_check_failed'
-        });
+      } else if (interpretedStatus === 'failed') {
+        transaction.update(txRef, { status: 'failed', verifiedBy: 'api_direct_check_failed' });
         return { finalStatus: 'failed', message: 'Paiement échoué ou annulé' };
       }
 

@@ -57,7 +57,11 @@ export default async function handler(req, res) {
         const { exoServiceId, link, quantity, comments, contactType, contact, isGuest, storeId, customerEmail } = req.body;
         let uid;
         let orderedFromStore = null;
-        let storeMargin = 0; 
+        let storeMargin = 0;
+        let storeName = null;
+        let storeOwnerId = null;
+        let storeTransactionRef = null;
+        let storeTransactionPayload = null; 
 
         const authHeader = req.headers.authorization;
 
@@ -82,10 +86,15 @@ export default async function handler(req, res) {
                 return res.status(404).json({ success: false, error: 'Boutique introuvable.' });
             }
             const storeData = storeDoc.data();
-            uid = storeData.ownerId; 
-            orderedFromStore = storeId;    
-            storeMargin = storeData.margin || 0; 
-            
+            if (String(storeData.status || '').toLowerCase() !== 'published') {
+                return res.status(403).json({ success: false, error: 'Cette boutique n’est pas publiée.' });
+            }
+            uid = storeData.ownerId || storeData.userId || storeData.uid || storeData.createdBy || storeData.ownerUid;
+            orderedFromStore = storeId;
+            storeMargin = Number(storeData.margin || 0);
+            storeName = storeData.name || storeData.storeName || 'Boutique';
+            storeOwnerId = uid;
+
             if (!uid) {
                 return res.status(400).json({ success: false, error: 'Propriétaire de boutique introuvable.' });
             }
@@ -288,28 +297,64 @@ export default async function handler(req, res) {
             }
 
             if (isGuest && storeId && customerEmail) {
-                const customerRef = db.collection('stores').doc(storeId).collection('customers').doc(customerEmail);
-                const customerDocSnapshot = await transaction.get(customerRef);
-                const custBalTrans = customerDocSnapshot.exists ? (customerDocSnapshot.data().balance || 0) : 0;
-                
-                if (custBalTrans < exactCustomerPrice) {
-                    throw new Error("Solde client devenu insuffisant pendant le traitement.");
-                }
+                const storeRef = db.collection('stores').doc(storeId);
+                const customerRef = storeRef.collection('customers').doc(String(customerEmail).trim());
+                const [freshStoreDoc, customerDocSnapshot] = await Promise.all([
+                    transaction.get(storeRef),
+                    transaction.get(customerRef)
+                ]);
+                if (!freshStoreDoc.exists) throw new Error('La boutique est introuvable.');
+                const freshStore = freshStoreDoc.data() || {};
+                const freshOwnerId = freshStore.ownerId || freshStore.userId || freshStore.uid || freshStore.createdBy || freshStore.ownerUid;
+                if (freshOwnerId && String(freshOwnerId) !== String(uid)) throw new Error('Le propriétaire de la boutique a changé.');
+                const customerData = customerDocSnapshot.exists ? customerDocSnapshot.data() || {} : {};
+                const custBalTrans = Number(customerData.balance || 0);
+                if (custBalTrans < exactCustomerPrice) throw new Error('Solde client devenu insuffisant pendant le traitement.');
 
-                transaction.set(customerRef, { balance: custBalTrans - exactCustomerPrice }, { merge: true });
-                
-                const currentSoldeBoutique = currentUserDoc.data().soldeBoutique || 0;
+                const now = admin.firestore.FieldValue.serverTimestamp();
+                const isFirstStoreOrder = !customerData.hasOrdered;
+                const monthDate = new Date(Date.now() + 60 * 60 * 1000);
+                const monthKey = monthDate.getUTCFullYear() + '-' + String(monthDate.getUTCMonth() + 1).padStart(2, '0');
+                const actualMarginPct = exactCustomerPrice > 0
+                    ? Math.round((profitForReseller / exactCustomerPrice) * 10000) / 100
+                    : 0;
+
+                transaction.set(customerRef, {
+                    email: String(customerEmail).trim(),
+                    balance: custBalTrans - exactCustomerPrice,
+                    hasOrdered: true,
+                    firstOrderAt: customerData.firstOrderAt || now,
+                    lastOrderAt: now,
+                }, { merge: true });
+
+                const currentSoldeBoutique = Number(currentUserDoc.data().soldeBoutique || 0);
                 transaction.update(currentUserRef, { soldeBoutique: currentSoldeBoutique + profitForReseller });
-                
-                const storeTransactionRef = db.collection('stores').doc(storeId).collection('transactions').doc();
-                transaction.set(storeTransactionRef, {
+
+                transaction.update(storeRef, {
+                    'analytics.totalOrders': admin.firestore.FieldValue.increment(1),
+                    'analytics.totalCustomers': admin.firestore.FieldValue.increment(isFirstStoreOrder ? 1 : 0),
+                    'analytics.totalRevenueXAF': admin.firestore.FieldValue.increment(exactCustomerPrice),
+                    'analytics.totalProfitXAF': admin.firestore.FieldValue.increment(profitForReseller),
+                    'analytics.lastOrderAt': now,
+                    ['analytics.monthly.' + monthKey + '.orders']: admin.firestore.FieldValue.increment(1),
+                    ['analytics.monthly.' + monthKey + '.revenueXAF']: admin.firestore.FieldValue.increment(exactCustomerPrice),
+                    ['analytics.monthly.' + monthKey + '.profitXAF']: admin.firestore.FieldValue.increment(profitForReseller),
+                });
+
+                storeTransactionRef = storeRef.collection('transactions').doc();
+                storeTransactionPayload = {
                     serviceName: service.name,
                     quantity: finalQuantity,
                     totalPaid: exactCustomerPrice,
+                    revenueXAF: exactCustomerPrice,
+                    providerCostXAF: cost,
                     profit: profitForReseller,
-                    customerEmail: customerEmail,
-                    createdAt: admin.firestore.FieldValue.serverTimestamp()
-                });
+                    profitXAF: profitForReseller,
+                    configuredMarginPct: storeMargin,
+                    actualMarginPct,
+                    customerEmail: String(customerEmail).trim(),
+                    createdAt: now,
+                };
             }
 
             let nextOrderId = 1; 
@@ -318,6 +363,9 @@ export default async function handler(req, res) {
             }
 
             finalFormattedOrderId = `SBH-${nextOrderId}`;
+            if (storeTransactionRef && storeTransactionPayload) {
+                transaction.set(storeTransactionRef, { ...storeTransactionPayload, orderId: finalFormattedOrderId });
+            }
             newBalance = balanceInTransaction - cost;
 
             const detectedPlatform = detectPlatform(service.name, link);
@@ -381,15 +429,29 @@ export default async function handler(req, res) {
                 contactType: contactType || null,
                 comments: isCustomComments ? (Array.isArray(comments) ? comments.join('\n') : (comments || '')) : '',
                 isResellerOrder,
+                source: orderedFromStore ? 'storefront' : 'direct',
                 orderedFromStore: orderedFromStore,
-                customerEmail: isGuest ? customerEmail : null 
+                storeId: orderedFromStore || null,
+                storeName: orderedFromStore ? storeName : null,
+                storeOwnerId: orderedFromStore ? storeOwnerId : null,
+                customerEmail: isGuest ? customerEmail : null,
+                revenueXAF: orderedFromStore ? exactCustomerPrice : null,
+                profitXAF: orderedFromStore ? profitForReseller : null,
+                configuredMarginPct: orderedFromStore ? storeMargin : null,
+                actualMarginPct: orderedFromStore && exactCustomerPrice > 0
+                    ? Math.round((profitForReseller / exactCustomerPrice) * 10000) / 100
+                    : null
             });
             transaction.set(orderAuditRef, {
                 type: 'order_debit', category: 'commande', action: 'Commande passée',
                 userId: uid, amountXAF: cost, provider: 'EXO',
                 transactionId: finalFormattedOrderId, serviceName: service.name, status: 'CONFIRMED',
                 balanceBefore: balanceInTransaction, balanceAfter: newBalance,
-                source: 'order-exo-api', createdAt: admin.firestore.FieldValue.serverTimestamp()
+                source: 'order-exo-api', storeId: orderedFromStore || null,
+                storeName: orderedFromStore ? storeName : null,
+                storeOwnerId: orderedFromStore ? storeOwnerId : null,
+                customerEmail: orderedFromStore ? customerEmail : null,
+                createdAt: admin.firestore.FieldValue.serverTimestamp()
             });
         });
 

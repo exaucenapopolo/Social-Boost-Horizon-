@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Paiement sécurisé · Boutique</title>
+  <style>
+    :root{color-scheme:light;--ink:#142033;--muted:#687589;--line:#e5eaf1;--accent:#f0a51b;--bg:#f4f6fa}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,Segoe UI,sans-serif}
+    .wrap{width:min(620px,calc(100% - 28px));margin:38px auto}.brand{font-weight:800;letter-spacing:-.03em;margin-bottom:18px}
+    .card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:24px;box-shadow:0 16px 50px rgba(22,37,62,.07)}
+    h1{font-size:24px;line-height:1.2;margin:0 0 8px}.sub{color:var(--muted);margin:0 0 22px}
+    label{display:block;font-size:13px;font-weight:650;margin:14px 0 6px}
+    input,select{width:100%;border:1px solid #d7deea;border-radius:10px;padding:12px 13px;font:inherit;background:#fff;color:var(--ink)}
+    input:focus,select:focus{outline:2px solid rgba(240,165,27,.25);border-color:var(--accent)}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.btn{width:100%;border:0;border-radius:11px;padding:13px 16px;font:inherit;font-weight:700;cursor:pointer;margin-top:16px}
+    .primary{background:var(--accent);color:#1b2432}.secondary{background:#fff;border:1px solid var(--line);color:var(--ink);margin-top:10px}
+    .notice{padding:12px 14px;border-radius:10px;background:#f8f4e9;color:#67501b;font-size:13px;margin-top:16px}
+    .message{display:none;padding:12px 14px;border-radius:10px;background:#eef5ff;color:#24456f;margin-top:16px;white-space:pre-wrap}
+    .message.error{display:block;background:#fff0ef;color:#9a2924}.message.success{display:block;background:#eaf8ef;color:#17653c}
+    .otp{display:none;margin-top:15px}.foot{text-align:center;color:var(--muted);font-size:12px;margin:17px 0 0}
+    @media(max-width:520px){.wrap{margin:18px auto}.card{padding:19px}.grid{grid-template-columns:1fr}h1{font-size:21px}}
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="brand">SOCIAL BOOST HORIZON</div>
+    <section class="card">
+      <h1>Recharger le solde de la boutique</h1>
+      <p class="sub">Choisissez votre pays et votre moyen de paiement. Le montant sera ajouté au solde de votre compte client dans cette boutique.</p>
+      <form id="paymentForm">
+        <label for="country">Pays</label>
+        <select id="country" required><option value="">Chargement des pays…</option></select>
+        <div class="grid">
+          <div><label for="operator">Moyen de paiement</label><select id="operator" required><option value="">Sélectionnez un moyen</option></select></div>
+          <div><label for="currency">Devise</label><input id="currency" readonly></div>
+        </div>
+        <div class="grid">
+          <div><label for="amount">Montant</label><input id="amount" type="number" min="1" step="1" required></div>
+          <div><label for="phone">Numéro de téléphone</label><input id="phone" type="tel" inputmode="tel" required></div>
+        </div>
+        <button class="btn primary" id="payButton" type="submit">Continuer le paiement</button>
+      </form>
+      <div class="otp" id="otpBox">
+        <label for="otp">Code de validation</label>
+        <input id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Code reçu">
+        <button class="btn primary" id="otpButton" type="button">Valider le code</button>
+      </div>
+      <div class="message" id="message"></div>
+      <div class="notice">Ne fermez pas cette page avant la confirmation du paiement. Le solde est crédité uniquement après confirmation effective.</div>
+      <button class="btn secondary" id="fallbackButton" type="button">Utiliser l’autre moyen de paiement</button>
+    </section>
+    <p class="foot">Paiement sécurisé · Votre solde boutique est crédité après validation.</p>
+  </main>
+  <script>
+    (function(){
+      const params = new URLSearchParams(location.search);
+      const storeId = String(params.get('storeId') || '').trim();
+      const email = String(params.get('email') || '').trim();
+      const backend = 'https://socialboosthorizon.com';
+      const $ = id => document.getElementById(id);
+      let countries = [];
+      let activeReference = '';
+      let activeStatus = '';
+      let pollHandle = null;
+      const defaultCountry = String(params.get('countryCode') || '').toUpperCase();
+      const defaultCurrency = String(params.get('currency') || '').toUpperCase();
+      const initialAmount = String(params.get('amount') || '');
+      const initialPhone = String(params.get('phone') || '');
+      const originalRate = Math.max(.0000001, Number(params.get('rate') || 1));
+      function message(text, type) {
+        const el = $('message'); el.textContent = text || ''; el.className = 'message' + (type ? ' ' + type : ''); el.style.display = text ? 'block' : 'none';
+      }
+      function selectedCountry(){ return countries.find(c => c.code === $('country').value) || null; }
+      function updateCountry(){
+        const c = selectedCountry();
+        $('currency').value = c ? c.currency : '';
+        $('operator').innerHTML = '';
+        (c && c.operators || []).forEach(op => { const o=document.createElement('option');o.value=op;o.textContent=op;$('operator').appendChild(o); });
+        if (!$('operator').options.length) $('operator').add(new Option('Aucun moyen disponible',''));
+      }
+      async function loadCountries(){
+        if(!storeId || !email){message('Lien de paiement incomplet. Revenez à la boutique et recommencez.', 'error');$('payButton').disabled=true;return;}
+        localStorage.setItem('storeCustomerEmail_' + storeId, email);
+        const response = await fetch(backend + '/api/ashtechpay/store/countries');
+        const data = await response.json();
+        if(!response.ok || !data.success) throw new Error(data.error || 'Liste des pays indisponible.');
+        countries = (data.countries || []).filter(c => c.available && Array.isArray(c.operators) && c.operators.length);
+        $('country').innerHTML = '';
+        countries.forEach(c => $('country').add(new Option(c.name + ' (' + c.currency + ')', c.code)));
+        const match = countries.find(c => c.code === defaultCountry) || countries.find(c => c.currency === defaultCurrency) || countries[0];
+        if(match) $('country').value = match.code;
+        updateCountry();
+        if(initialAmount) $('amount').value = initialAmount;
+        if(initialPhone) $('phone').value = initialPhone;
+        if(!countries.length) throw new Error('Aucun moyen de paiement n’est activé actuellement.');
+      }
+      async function checkStatus(){
+        if(!activeReference) return;
+        const response=await fetch(backend + '/api/ashtechpay/store/status',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({reference:activeReference,storeId,email})
+        });
+        const data=await response.json();
+        if(!response.ok) throw new Error(data.error || 'Vérification indisponible.');
+        activeStatus=data.status;
+        if(data.status==='CONFIRMED'){
+          clearInterval(pollHandle);pollHandle=null;
+          message('Paiement confirmé. Votre solde boutique a été crédité de ' + Number(data.creditedAmountXAF||0).toLocaleString('fr-FR') + ' FCFA. Nouveau solde : ' + Number(data.newBalance||0).toLocaleString('fr-FR') + ' FCFA. Retour à la boutique…','success');
+          $('payButton').disabled=true;$('otpBox').style.display='none';
+          setTimeout(()=>location.href='/boutique.html?id='+encodeURIComponent(storeId)+'&email='+encodeURIComponent(email),3500);
+        }else if(data.status==='FAILED'){
+          clearInterval(pollHandle);pollHandle=null;
+          message(data.message || 'Le paiement a échoué. Vous pouvez réessayer ou choisir l’autre moyen de paiement.','error');
+          $('payButton').disabled=false;
+        }else{
+          if(data.status==='OTP_REQUIRED') $('otpBox').style.display='block';
+          message(data.message || 'Paiement en attente. Confirmez la demande sur votre téléphone.', '');
+        }
+      }
+      $('country').addEventListener('change',updateCountry);
+      $('paymentForm').addEventListener('submit',async event=>{
+        event.preventDefault();message('');
+        const c=selectedCountry();
+        const amount=Number($('amount').value);
+        const phone=$('phone').value.trim();
+        if(!c || !Number.isSafeInteger(amount) || amount<=0 || !phone){message('Vérifiez le pays, le montant et le numéro.','error');return;}
+        $('payButton').disabled=true;$('payButton').textContent='Initialisation…';
+        try{
+          const response=await fetch(backend+'/api/ashtechpay/store/checkout',{
+            method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({storeId,email,amount,countryCode:c.code,currency:c.currency,operator:$('operator').value,phone})
+          });
+          const data=await response.json();
+          if(!response.ok || !data.success) throw new Error(data.error || 'Impossible de lancer le paiement.');
+          activeReference=data.reference;activeStatus=data.status;
+          if(data.status==='OTP_REQUIRED') $('otpBox').style.display='block';
+          message(data.message || 'Demande envoyée. Validez le paiement sur votre téléphone.');
+          if(data.waveUrl) window.open(data.waveUrl,'_blank','noopener');
+          if(data.status==='CONFIRMED') await checkStatus();
+          else if(!pollHandle) pollHandle=setInterval(()=>checkStatus().catch(e=>message(e.message,'error')),8000);
+        }catch(error){message(error.message,'error');$('payButton').disabled=false;}
+        finally{$('payButton').textContent='Continuer le paiement';}
+      });
+      $('otpButton').addEventListener('click',async()=>{
+        if(!activeReference)return;
+        $('otpButton').disabled=true;
+        try{
+          const response=await fetch(backend+'/api/ashtechpay/store/otp',{
+            method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({reference:activeReference,storeId,email,otp:$('otp').value.trim()})
+          });
+          const data=await response.json();
+          if(!response.ok || !data.success)throw new Error(data.error||'Code non validé.');
+          message(data.message||'Code accepté. Paiement en cours.');
+          if(!pollHandle)pollHandle=setInterval(()=>checkStatus().catch(e=>message(e.message,'error')),8000);
+        }catch(error){message(error.message,'error');}
+        finally{$('otpButton').disabled=false;}
+      });
+      $('fallbackButton').addEventListener('click',async()=>{
+        const amount=Number(initialAmount || $('amount').value);
+        const phone=initialPhone || $('phone').value.trim();
+        if(!Number.isSafeInteger(amount)||amount<=0||!phone){message('Renseignez un montant et un numéro pour utiliser cette option.','error');return;}
+        $('fallbackButton').disabled=true;$('fallbackButton').textContent='Initialisation…';
+        try{
+          const response=await fetch(backend+'/api/create-swychr',{
+            method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({
+              email,userId:email,username:email.split('@')[0],country:defaultCountry||'CM',
+              phone,amount,amountXAF:Math.round(amount/originalRate),
+              currency:defaultCurrency||'XAF',storeId
+            })
+          });
+          const data=await response.json();
+          if(!response.ok || !data.success || !data.checkoutUrl)throw new Error(data.error||'Autre moyen de paiement indisponible.');
+          localStorage.setItem('pendingStorePayment_'+storeId,JSON.stringify({transactionId:data.transactionId,amountXAF:Math.round(amount/originalRate),timestamp:Date.now()}));
+          location.href=data.checkoutUrl;
+        }catch(error){message(error.message,'error');$('fallbackButton').disabled=false;$('fallbackButton').textContent='Utiliser l’autre moyen de paiement';}
+      });
+      loadCountries().catch(e=>message(e.message,'error'));
+      window.addEventListener('beforeunload',()=>{if(pollHandle)clearInterval(pollHandle);});
+    })();
+  </script>
+</body>
+</html>

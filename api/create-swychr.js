@@ -26,6 +26,19 @@ module.exports = async function handler(req, res) {
 
     // MODIFICATION ICI : Ajout de storeId pour l'extraction des données
     const { email, userId, username, country, phone, amount, amountXAF, currency, storeId } = req.body;
+    const normalizedEmail = String(email || '').trim();
+    let resolvedUserId = String(userId || '').trim();
+    let storeData = null;
+    if (storeId) {
+      const storeDoc = await db.collection('stores').doc(String(storeId)).get();
+      if (!storeDoc.exists) return res.status(404).json({ success: false, error: 'Boutique introuvable.' });
+      storeData = storeDoc.data() || {};
+      if (String(storeData.status || '').toLowerCase() !== 'published') return res.status(403).json({ success: false, error: 'Cette boutique n’est pas publiée.' });
+      resolvedUserId = String(storeData.ownerId || storeData.userId || storeData.uid || storeData.createdBy || storeData.ownerUid || '').trim();
+      if (!resolvedUserId || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        return res.status(400).json({ success: false, error: 'Propriétaire ou e-mail client invalide.' });
+      }
+    }
 
     // 3. Authentification auprès de Swychr
     const authRes = await fetch('https://api.accountpe.com/api/payin/admin/auth', {
@@ -64,15 +77,19 @@ module.exports = async function handler(req, res) {
 
     // 5. Création de la transaction dans la base de données avec le storeId
     await db.collection('transactions').doc(transactionId).set({
-      userId: userId,
+      userId: resolvedUserId,
+      storeOwnerId: storeData ? resolvedUserId : null,
+      isStoreRecharge: !!storeData,
+      storeName: storeData ? (storeData.name || storeData.storeName || 'Boutique') : null,
+      customerEmail: storeData ? normalizedEmail : null,
       username: username || 'Client',
-      email: email,
+      email: normalizedEmail || email,
       phone: phone || '',
       country: country,
       amount: amount,
       amountXAF: amountXAF,
       currency: currency,
-      storeId: storeId || null, // MODIFICATION ICI : On enregistre la boutique
+      storeId: storeId || null,
       status: 'pending',
       type: 'Recharge',
       label: `Recharge Swychr (${currency})`,

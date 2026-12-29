@@ -25,23 +25,50 @@ module.exports = async function handler(req, res) {
       const userId = String(txData.userId || '').trim();
       const amountXAF = Number(txData.amountXAF || txData.creditedAmountXAF || 0);
       if (!userId || !Number.isSafeInteger(amountXAF) || amountXAF <= 0) throw new Error('Données de crédit SWYCHR invalides.');
-      const userRef = db.collection('users').doc(userId);
-      const userDoc = await transaction.get(userRef);
-      const balanceBefore = userDoc.exists ? Number(userDoc.data().balance || 0) : 0;
-      const balanceAfter = balanceBefore + amountXAF;
-      if (!Number.isSafeInteger(balanceAfter) || balanceAfter < 0) throw new Error('Solde utilisateur invalide.');
-      if (userDoc.exists) transaction.update(userRef, { balance: balanceAfter });
-      else transaction.set(userRef, { balance: balanceAfter }, { merge: true });
+      const isStoreRecharge = txData.isStoreRecharge === true && !!txData.storeId && !!txData.email;
+      let balanceBefore = 0;
+      let balanceAfter = 0;
+      if (isStoreRecharge) {
+        const storeRef = db.collection('stores').doc(String(txData.storeId));
+        const customerEmail = String(txData.customerEmail || txData.email).trim();
+        const customerRef = storeRef.collection('customers').doc(customerEmail);
+        const [storeDoc, customerDoc] = await Promise.all([transaction.get(storeRef), transaction.get(customerRef)]);
+        if (!storeDoc.exists) throw new Error('Boutique liée à la recharge introuvable.');
+        const store = storeDoc.data() || {};
+        const ownerId = String(store.ownerId || store.userId || store.uid || store.createdBy || store.ownerUid || '');
+        if (ownerId && ownerId !== userId) throw new Error('Le propriétaire de la boutique ne correspond pas.');
+        balanceBefore = customerDoc.exists ? Number(customerDoc.data().balance || 0) : 0;
+        balanceAfter = balanceBefore + amountXAF;
+        transaction.set(customerRef, { email: customerEmail, balance: balanceAfter, lastRechargeAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        transaction.update(storeRef, {
+          'analytics.totalRechargesXAF': admin.firestore.FieldValue.increment(amountXAF),
+          'analytics.rechargeCount': admin.firestore.FieldValue.increment(1),
+          'analytics.lastRechargeAt': admin.firestore.FieldValue.serverTimestamp(),
+        });
+      } else {
+        const userRef = db.collection('users').doc(userId);
+        const userDoc = await transaction.get(userRef);
+        balanceBefore = userDoc.exists ? Number(userDoc.data().balance || 0) : 0;
+        balanceAfter = balanceBefore + amountXAF;
+        if (userDoc.exists) transaction.update(userRef, { balance: balanceAfter });
+        else transaction.set(userRef, { balance: balanceAfter }, { merge: true });
+      }
       transaction.update(txRef, {
         status: 'completed', paidAt: admin.firestore.FieldValue.serverTimestamp(),
         creditedAt: admin.firestore.FieldValue.serverTimestamp(),
-        balanceBeforeCredit: balanceBefore, balanceAfterCredit: balanceAfter, verifiedBy: 'swychr_webhook'
+        balanceBeforeCredit: balanceBefore, balanceAfterCredit: balanceAfter,
+        creditedWalletType: isStoreRecharge ? 'store_customer' : 'platform',
+        verifiedBy: 'swychr_webhook'
       });
       const logId = 'deposit_swychr_' + crypto.createHash('sha256').update(transactionId).digest('hex');
       transaction.set(db.collection('adminOperationLogs').doc(logId), {
-        type: 'deposit_credit', category: 'recharge', action: 'Recharge Swychr créditée',
+        type: 'deposit_credit', category: 'recharge', action: isStoreRecharge ? 'Recharge boutique Swychr créditée' : 'Recharge Swychr créditée',
         userId, amountXAF, provider: 'Swychr', transactionId, status: 'CONFIRMED',
         balanceBefore, balanceAfter, source: 'swychr-webhook',
+        isStoreRecharge, storeId: isStoreRecharge ? txData.storeId : null,
+        storeName: isStoreRecharge ? txData.storeName || null : null,
+        storeOwnerId: isStoreRecharge ? userId : null,
+        customerEmail: isStoreRecharge ? String(txData.customerEmail || txData.email).trim() : null,
         createdAt: admin.firestore.FieldValue.serverTimestamp()
       }, { merge: true });
       credited = true;

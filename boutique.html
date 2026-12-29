@@ -1045,6 +1045,8 @@
     const params = new URLSearchParams(window.location.search);
     const storeId = params.get('id');
     const BACKEND_URL = 'https://socialboosthorizon.com';
+    const returnedCustomerEmail = String(params.get('email') || '').trim();
+    if (storeId && returnedCustomerEmail) localStorage.setItem('storeCustomerEmail_' + storeId, returnedCustomerEmail);
 
     let storeData = null;
     let resellerWa = '';
@@ -1320,59 +1322,29 @@
       document.getElementById('depositModalOverlay').style.display = 'none';
     }
 
-    document.getElementById('depositForm').addEventListener('submit', async function (e) {
+    document.getElementById('depositForm').addEventListener('submit', function (e) {
       e.preventDefault();
       if (!customerEmail) { closeDepositModal(); openIdentityModal(); return; }
-
-      const amountLocal = parseInt(document.getElementById('depositAmount').value);
-      const phone = document.getElementById('depositPhone').value;
+      const amountLocal = parseInt(document.getElementById('depositAmount').value, 10);
+      const phone = document.getElementById('depositPhone').value.trim();
       const config = userCurrency;
-      const amountXAF = Math.round(amountLocal / config.rate);
-      const btn = document.getElementById('btnConfirmDeposit');
-      btn.disabled = true;
-      btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Initialisation…';
-
-      const requestBody = {
-        email: customerEmail,
-        userId: customerEmail,
-        username: customerEmail.split('@')[0],
-        country: config.iso || 'CM',
-        phone: phone,
-        amount: amountLocal,
-        amountXAF: amountXAF,
-        currency: config.code,
-        storeId: storeId
-      };
-
-      try {
-        const response = await fetch(`${BACKEND_URL}/api/create-swychr`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody)
-        });
-        const data = await response.json();
-
-        if (data.success && data.checkoutUrl) {
-          localStorage.setItem('pendingStorePayment_' + storeId, JSON.stringify({
-            transactionId: data.transactionId,
-            amountXAF: amountXAF,
-            timestamp: Date.now()
-          }));
-          window.location.href = data.checkoutUrl;
-        } else {
-          const alertBox = document.getElementById('depositAlert');
-          alertBox.className = 'alert-message alert-error';
-          alertBox.textContent = 'Erreur : ' + (data.error || 'Impossible d\'initier le paiement.');
-          btn.disabled = false;
-          btn.innerHTML = '<i class="fas fa-lock"></i> Payer maintenant';
-        }
-      } catch (error) {
+      if (!Number.isSafeInteger(amountLocal) || amountLocal < 500) {
         const alertBox = document.getElementById('depositAlert');
         alertBox.className = 'alert-message alert-error';
-        alertBox.textContent = 'Erreur réseau. Vérifiez votre connexion.';
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fas fa-lock"></i> Payer maintenant';
+        alertBox.textContent = 'Le montant minimum de recharge est de 500 ' + config.symbol + '.';
+        return;
       }
+      const query = new URLSearchParams({
+        storeId: storeId,
+        email: customerEmail,
+        amount: String(amountLocal),
+        phone: phone,
+        countryCode: config.iso || 'CM',
+        currency: config.code,
+        rate: String(config.rate || 1),
+        countryName: Object.keys(CURRENCY_CONFIG).find(name => CURRENCY_CONFIG[name] === config) || 'Cameroun',
+      });
+      window.location.href = '/boutique-recharge.html?' + query.toString();
     });
 
     async function manualVerifyPayment() {
@@ -1405,6 +1377,31 @@
       }
     }
 
+    async function trackStoreVisit() {
+      if (!storeId || !storeData || String(storeData.status || '').toLowerCase() !== 'published') return;
+      try {
+        let visitorId = localStorage.getItem('storeVisitorId');
+        if (!visitorId) {
+          visitorId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID().replace(/-/g, '') :
+            ('v' + Math.random().toString(36).slice(2) + Date.now().toString(36));
+          localStorage.setItem('storeVisitorId', visitorId);
+        }
+        const today = new Date();
+        const dayKey = today.getFullYear() + String(today.getMonth() + 1).padStart(2, '0') + String(today.getDate()).padStart(2, '0');
+        const marker = 'storeVisit:' + storeId + ':' + dayKey;
+        if (localStorage.getItem(marker)) return;
+        localStorage.setItem(marker, '1');
+        const response = await fetch(BACKEND_URL + '/api/track-store-visit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ storeId, visitorId, dayKey })
+        });
+        if (!response.ok) localStorage.removeItem(marker);
+      } catch (error) {
+        console.warn('Suivi de visite indisponible:', error.message);
+      }
+    }
+
     /* ==================== 7. CHARGEMENT BOUTIQUE ==================== */
     async function loadStore() {
       if (!storeId) {
@@ -1419,6 +1416,7 @@
           return;
         }
         storeData = storeDoc.data();
+        trackStoreVisit();
 
         // Titre du document
         document.title = (storeData.name || 'Boutique') + ' — Boutique en ligne';

@@ -2936,13 +2936,48 @@ async function creditAshtechTransactionToXAF(
     // Un FAILED antérieur est réconciliable si AshTech confirme ensuite ce paiement.
     if (freshData.userId !== transData.userId) throw new Error('Le propriétaire de la recharge AshTech ne correspond pas.');
 
-    const userRef = db.collection('users').doc(transData.userId);
-    const userDoc = await transaction.get(userRef);
-    const balanceBefore = userDoc.exists ? Number(userDoc.data().balance || 0) : 0;
-    balanceAfter = balanceBefore + amountToCredit;
-
-    if (userDoc.exists) transaction.update(userRef, { balance: balanceAfter });
-    else transaction.set(userRef, { balance: balanceAfter }, { merge: true });
+    const isStoreRecharge = freshData.isStoreRecharge === true && !!freshData.storeId && !!freshData.email;
+    if (isStoreRecharge) {
+      if (String(transData.storeId || '') !== String(freshData.storeId || '') ||
+          String(transData.email || '').toLowerCase() !== String(freshData.email || '').toLowerCase()) {
+        throw new Error('Les informations de la recharge boutique ne correspondent pas.');
+      }
+      const storeRef = db.collection('stores').doc(String(freshData.storeId));
+      const customerRef = storeRef.collection('customers').doc(String(freshData.email).toLowerCase());
+      const [storeDoc, customerDoc] = await Promise.all([transaction.get(storeRef), transaction.get(customerRef)]);
+      if (!storeDoc.exists) throw new Error('La boutique liée à cette recharge est introuvable.');
+      const storeData = storeDoc.data() || {};
+      const storeOwnerId = String(storeData.ownerId || storeData.userId || storeData.uid || storeData.createdBy || '');
+      if (storeOwnerId && storeOwnerId !== String(freshData.userId || '')) {
+        throw new Error('Le propriétaire de la boutique ne correspond pas à la recharge.');
+      }
+      const customerData = customerDoc.exists ? customerDoc.data() || {} : {};
+      const balanceBefore = Number(customerData.balance || 0);
+      balanceAfter = balanceBefore + amountToCredit;
+      transaction.set(customerRef, {
+        email: String(freshData.email).toLowerCase(),
+        balance: balanceAfter,
+        lastRechargeAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+      transaction.update(storeRef, {
+        'analytics.totalRechargesXAF': admin.firestore.FieldValue.increment(amountToCredit),
+        'analytics.rechargeCount': admin.firestore.FieldValue.increment(1),
+        'analytics.lastRechargeAt': admin.firestore.FieldValue.serverTimestamp(),
+      });
+      audit = {
+        balanceBefore, balanceAfter, isStoreRecharge: true,
+        storeId: freshData.storeId, storeName: freshData.storeName || storeData.name || storeData.storeName || 'Boutique',
+        storeOwnerId: freshData.userId, customerEmail: freshData.email,
+      };
+    } else {
+      const userRef = db.collection('users').doc(transData.userId);
+      const userDoc = await transaction.get(userRef);
+      const balanceBefore = userDoc.exists ? Number(userDoc.data().balance || 0) : 0;
+      balanceAfter = balanceBefore + amountToCredit;
+      if (userDoc.exists) transaction.update(userRef, { balance: balanceAfter });
+      else transaction.set(userRef, { balance: balanceAfter }, { merge: true });
+      audit = { balanceBefore, balanceAfter, isStoreRecharge: false };
+    }
 
     const updateData = {
       status: 'CONFIRMED',
@@ -2982,14 +3017,28 @@ async function creditAshtechTransactionToXAF(
       updateData.ashtechTargetWalletCurrency = walletRouting.toWalletCurrency;
     }
 
+    if (!audit) audit = { balanceBefore: null, balanceAfter, isStoreRecharge: false };
+    updateData.balanceBeforeCredit = audit.balanceBefore;
+    updateData.balanceAfterCredit = audit.balanceAfter;
+    updateData.creditedWalletType = audit.isStoreRecharge ? 'store_customer' : 'platform';
     transaction.update(transRef, updateData);
     creditedNow = true;
-    audit = { balanceBefore, balanceAfter };
   });
 
   if (creditedNow && audit) {
-    await recordDailyDepositCredit(transData.userId, amountToCredit, 'AshTech Pay', transRef.id, audit.balanceBefore, audit.balanceAfter);
-    await bumpDailyCounter('deposits');
+    if (audit.isStoreRecharge) {
+      await upsertDepositOperationLog({
+        provider: 'AshTech Pay', transactionId: transRef.id, userId: audit.storeOwnerId,
+        amountXAF: amountToCredit, status: 'CONFIRMED', action: 'Recharge boutique créditée',
+        source: 'ashtechpay-store-credit', balanceBefore: audit.balanceBefore, balanceAfter: audit.balanceAfter,
+        isStoreRecharge: true, storeId: audit.storeId, storeName: audit.storeName,
+        storeOwnerId: audit.storeOwnerId, customerEmail: audit.customerEmail,
+      });
+      await bumpDailyCounter('deposits');
+    } else {
+      await recordDailyDepositCredit(transData.userId, amountToCredit, 'AshTech Pay', transRef.id, audit.balanceBefore, audit.balanceAfter);
+      await bumpDailyCounter('deposits');
+    }
   }
 
   return {
@@ -3341,6 +3390,212 @@ async function applyAshtechProviderStatus(transRef, transData, providerData, fal
     transRef, transData, providerData, remoteId, netAmount, currency, amountToCredit
   );
 }
+
+app.get('/api/ashtechpay/store/countries', async (req, res) => {
+  try {
+    const [countries, settings] = await Promise.all([getAshtechCountries(false, true), readAvailabilitySettings()]);
+    const rule = settings.payment_ashtech || {};
+    const enabled = rule.enabled !== false;
+    const decorated = countries.map(country => {
+      const blocked = Array.isArray(rule.blockedOperators?.[country.code]) ? rule.blockedOperators[country.code] : [];
+      const selected = Array.isArray(rule.countryMethods?.[country.code]) ? rule.countryMethods[country.code] : null;
+      const countryAllowed = enabled && !(rule.blockedCountries || []).includes(country.code);
+      const availableOperators = countryAllowed ? country.operators.filter(op => !blocked.includes(op) && (!selected || selected.includes(op))) : [];
+      return { code: country.code, name: country.name, currency: country.currency, operators: availableOperators, available: availableOperators.length > 0 };
+    });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.json({ success: true, countries: decorated });
+  } catch (error) {
+    console.error('[Store payment countries]:', error.message);
+    return res.status(503).json({ success: false, error: 'Les moyens de paiement ne sont pas disponibles actuellement.' });
+  }
+});
+
+app.post('/api/ashtechpay/store/checkout', async (req, res) => {
+  const storeId = String(req.body?.storeId || '').trim();
+  const customerEmail = String(req.body?.email || '').trim();
+  const amount = Number(req.body?.amount);
+  const countryCode = String(req.body?.countryCode || '').trim().toUpperCase();
+  const currency = String(req.body?.currency || '').trim().toUpperCase();
+  const operator = String(req.body?.operator || '').trim();
+  const phone = String(req.body?.phone || '').replace(/[^0-9]/g, '');
+  if (!storeId || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+    return res.status(400).json({ success: false, error: 'Boutique et adresse e-mail client requises.' });
+  }
+  if (!Number.isSafeInteger(amount) || amount <= 0 || !countryCode || !currency || !operator || phone.length < 7 || phone.length > 15) {
+    return res.status(400).json({ success: false, error: 'Montant, pays, opérateur et numéro valides requis.' });
+  }
+  const webhookSecret = String(process.env.ASHTECH_WEBHOOK_SECRET || '').trim();
+  if (!webhookSecret.startsWith('whsec_')) return res.status(503).json({ success: false, unavailable: true, error: 'Le paiement sécurisé est temporairement indisponible.' });
+  try { getAshtechApiKey(); } catch (error) { return res.status(503).json({ success: false, unavailable: true, error: error.message }); }
+
+  try {
+    const storeRef = db.collection('stores').doc(storeId);
+    const storeDoc = await storeRef.get();
+    if (!storeDoc.exists) return res.status(404).json({ success: false, error: 'Boutique introuvable.' });
+    const storeData = storeDoc.data() || {};
+    if (String(storeData.status || '').toLowerCase() !== 'published') return res.status(403).json({ success: false, error: 'Cette boutique n’est pas publiée.' });
+    const ownerId = String(storeData.ownerId || storeData.userId || storeData.uid || storeData.createdBy || storeData.ownerUid || '').trim();
+    if (!ownerId) return res.status(409).json({ success: false, error: 'Propriétaire de boutique introuvable.' });
+
+    const countries = await getAshtechCountries(false, true);
+    const country = countries.find(row => row.code === countryCode);
+    if (!country) return res.status(400).json({ success: false, error: 'Pays non pris en charge.' });
+    const settings = await readAvailabilitySettings();
+    const rule = settings.payment_ashtech || {};
+    if (rule.enabled === false || (rule.blockedCountries || []).includes(countryCode) ||
+        (Array.isArray(rule.blockedOperators?.[countryCode]) && rule.blockedOperators[countryCode].includes(operator)) ||
+        (Array.isArray(rule.countryMethods?.[countryCode]) && !rule.countryMethods[countryCode].includes(operator))) {
+      return res.status(503).json({ success: false, unavailable: true, error: 'Ce moyen de paiement est temporairement indisponible.' });
+    }
+    if (country.currency !== currency || !country.operators.includes(operator)) {
+      return res.status(400).json({ success: false, error: 'La devise ou l’opérateur ne correspond pas au pays.' });
+    }
+
+    const reference = 'SBH-STORE-AST-' + Date.now().toString(36).toUpperCase() + '-' + crypto.randomBytes(5).toString('hex').toUpperCase();
+    const transRef = db.collection('ashtechpayTransactions').doc(reference);
+    const notifyUrl = ashtechRequestBaseUrl(req) + '/api/ashtechpay/webhook';
+    const txData = {
+      reference, userId: ownerId, storeOwnerId: ownerId, isStoreRecharge: true,
+      storeId, storeName: String(storeData.name || storeData.storeName || 'Boutique'),
+      email: customerEmail, customerEmail, merchantUserId: ASHTECH_MERCHANT_USER_ID,
+      provider: 'AshTech Pay', requestedAmount: amount, requestedCurrency: currency,
+      amount, currency, countryCode, countryName: country.name, phone, operator,
+      notifyUrl, status: 'INITIATING',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      dateInitiated: admin.firestore.FieldValue.serverTimestamp(),
+      creditedAmountXAF: null,
+    };
+    await transRef.set(txData);
+    const response = await callAshtechPay('/v1/collect', 'POST', {
+      user_id: ASHTECH_MERCHANT_USER_ID, amount, currency, phone, operator,
+      country_code: countryCode, reference, notify_url: notifyUrl,
+    });
+    if (response.status === 400 && String(response.data?.error || '').toLowerCase() === 'otp_required') {
+      const providerReference = String(response.data?.reference || reference);
+      const saved = await setAshtechPendingUnlessFinal(transRef, {
+        status: 'OTP_REQUIRED', providerReference,
+        ussdCode: response.data?.ussd_code || null,
+        providerMessage: response.data?.message || 'Code de validation requis.',
+        lastChecked: admin.firestore.FieldValue.serverTimestamp(),
+        providerResponse: JSON.stringify(response.data).substring(0, 2000),
+      });
+      await upsertDepositOperationLog({
+        provider: 'AshTech Pay', transactionId: reference, userId: ownerId, amountXAF: 0,
+        status: 'PENDING', action: 'Validation de recharge boutique requise',
+        source: 'ashtechpay-store-init', isStoreRecharge: true, storeId,
+        storeName: txData.storeName, storeOwnerId: ownerId, customerEmail,
+      });
+      return res.json({ success: true, status: saved.status || 'OTP_REQUIRED', reference, ussdCode: response.data?.ussd_code || null, message: 'Un code de validation est requis.' });
+    }
+    if (!response.ok) {
+      const message = response.data?.message || response.data?.error || 'Paiement refusé.';
+      await setAshtechFailedUnlessCredited(transRef, ownerId, message, 'ashtechpay-store-init', response.data || null);
+      return res.status(response.status >= 500 ? 502 : 400).json({ success: false, error: message });
+    }
+    const data = unwrapAshtechData(response.data);
+    const transactionId = String(data.transaction_id || data.id || '').trim();
+    if (!transactionId) throw new Error('Référence de paiement absente.');
+    const flow = String(data.flow || '').toLowerCase() === 'wave' ? 'wave' : 'ussd_push';
+    const saved = await setAshtechPendingUnlessFinal(transRef, {
+      status: 'PENDING', ashtechTransactionId: transactionId,
+      providerReference: data.reference || reference, flow,
+      waveUrl: data.wave_url || null,
+      lastChecked: admin.firestore.FieldValue.serverTimestamp(),
+      providerResponse: JSON.stringify(data).substring(0, 2000),
+    });
+    await upsertDepositOperationLog({
+      provider: 'AshTech Pay', transactionId: reference, userId: ownerId, amountXAF: 0,
+      status: 'PENDING', action: 'Recharge boutique initiée',
+      source: 'ashtechpay-store-init', isStoreRecharge: true, storeId,
+      storeName: txData.storeName, storeOwnerId: ownerId, customerEmail,
+    });
+    return res.json({
+      success: true, status: saved.status || 'PENDING', reference, transactionId,
+      flow, waveUrl: data.wave_url || null,
+      message: flow === 'wave' ? 'Ouvrez le lien de paiement pour terminer.' : 'Validez la demande sur votre téléphone.',
+    });
+  } catch (error) {
+    console.error('[AshTech Store checkout]:', error.message);
+    return res.status(502).json({ success: false, error: error.message || 'Impossible d’initier le paiement.' });
+  }
+});
+
+app.post('/api/ashtechpay/store/otp', async (req, res) => {
+  const reference = String(req.body?.reference || '').trim();
+  const storeId = String(req.body?.storeId || '').trim();
+  const customerEmail = String(req.body?.email || '').trim();
+  const otp = String(req.body?.otp || '').trim();
+  if (!reference || !storeId || !customerEmail || !/^[0-9]{3,10}$/.test(otp)) return res.status(400).json({ success: false, error: 'Référence, boutique, e-mail et code valide requis.' });
+  try {
+    const transRef = db.collection('ashtechpayTransactions').doc(reference);
+    const snap = await transRef.get();
+    if (!snap.exists) return res.status(404).json({ success: false, error: 'Paiement introuvable.' });
+    const tx = snap.data() || {};
+    if (tx.isStoreRecharge !== true || tx.storeId !== storeId || String(tx.email || '').toLowerCase() !== customerEmail.toLowerCase()) return res.status(403).json({ success: false, error: 'Accès à cette recharge refusé.' });
+    if (tx.status !== 'OTP_REQUIRED') return res.status(409).json({ success: false, error: 'Aucun code OTP attendu pour ce paiement.' });
+    const response = await callAshtechPay('/v1/collect', 'POST', {
+      user_id: ASHTECH_MERCHANT_USER_ID, amount: Number(tx.requestedAmount),
+      currency: tx.currency, phone: tx.phone, operator: tx.operator,
+      country_code: tx.countryCode, otp, reference: tx.providerReference,
+      notify_url: tx.notifyUrl || (ashtechRequestBaseUrl(req) + '/api/ashtechpay/webhook'),
+    });
+    if (!response.ok) {
+      const message = response.data?.message || response.data?.error || 'Code OTP refusé.';
+      if (String(response.data?.error || '').toLowerCase() === 'otp_required') return res.status(400).json({ success: false, status: 'OTP_REQUIRED', error: message });
+      await setAshtechFailedUnlessCredited(transRef, tx.userId, message, 'ashtechpay-store-otp', response.data || null);
+      return res.status(response.status >= 500 ? 502 : 400).json({ success: false, error: message });
+    }
+    const data = unwrapAshtechData(response.data);
+    const transactionId = String(data.transaction_id || data.id || '').trim();
+    if (!transactionId) throw new Error('Référence de paiement absente après validation.');
+    const flow = String(data.flow || '').toLowerCase() === 'wave' ? 'wave' : 'ussd_push';
+    await setAshtechPendingUnlessFinal(transRef, {
+      status: 'PENDING', ashtechTransactionId: transactionId,
+      providerReference: data.reference || tx.providerReference,
+      flow, waveUrl: data.wave_url || null,
+      otpSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
+      lastChecked: admin.firestore.FieldValue.serverTimestamp(),
+      providerResponse: JSON.stringify(data).substring(0, 2000),
+    });
+    return res.json({ success: true, status: 'PENDING', reference, transactionId, flow, waveUrl: data.wave_url || null });
+  } catch (error) {
+    console.error('[AshTech Store OTP]:', error.message);
+    return res.status(502).json({ success: false, error: error.message || 'Erreur de validation OTP.' });
+  }
+});
+
+app.post('/api/ashtechpay/store/status', async (req, res) => {
+  const reference = String(req.body?.reference || req.query?.reference || '').trim();
+  const storeId = String(req.body?.storeId || req.query?.storeId || '').trim();
+  const customerEmail = String(req.body?.email || req.query?.email || '').trim().toLowerCase();
+  if (!reference || !storeId || !customerEmail) return res.status(400).json({ success: false, error: 'Référence, boutique et e-mail requis.' });
+  try {
+    const transRef = db.collection('ashtechpayTransactions').doc(reference);
+    const snap = await transRef.get();
+    if (!snap.exists) return res.status(404).json({ success: false, error: 'Paiement introuvable.' });
+    const tx = snap.data() || {};
+    if (tx.isStoreRecharge !== true || tx.storeId !== storeId || String(tx.email || '').toLowerCase() !== customerEmail.toLowerCase()) return res.status(403).json({ success: false, error: 'Accès à cette recharge refusé.' });
+    if (tx.status === 'CONFIRMED') {
+      const customerDoc = await db.collection('stores').doc(storeId).collection('customers').doc(String(tx.email || '').trim()).get();
+      return res.json({ success: true, status: 'CONFIRMED', creditedAmountXAF: Number(tx.creditedAmountXAF || 0), newBalance: customerDoc.exists ? Number(customerDoc.data().balance || 0) : 0, reference });
+    }
+    if (!tx.ashtechTransactionId) return res.json({ success: true, status: tx.status || 'PENDING', reference, ussdCode: tx.ussdCode || null, waveUrl: tx.waveUrl || null, message: tx.failureReason || tx.providerMessage || null });
+    const response = await callAshtechPay('/v1/transaction/' + encodeURIComponent(tx.ashtechTransactionId) + '?user_id=' + encodeURIComponent(ASHTECH_MERCHANT_USER_ID), 'GET');
+    if (!response.ok) return res.status(502).json({ success: false, error: 'Impossible de vérifier le paiement auprès du prestataire.' });
+    const providerData = unwrapAshtechData(response.data);
+    const result = await applyAshtechProviderStatus(transRef, tx, providerData);
+    if (result.status === 'CONFIRMED') {
+      const customerDoc = await db.collection('stores').doc(storeId).collection('customers').doc(String(tx.email || '').trim()).get();
+      const fresh = await transRef.get();
+      return res.json({ success: true, status: 'CONFIRMED', creditedAmountXAF: Number(fresh.data()?.creditedAmountXAF || result.creditedAmountXAF || 0), newBalance: customerDoc.exists ? Number(customerDoc.data().balance || 0) : 0, reference });
+    }
+    return res.json({ success: true, status: result.status || 'PENDING', reference, providerStatus: providerData.status || null, message: result.message || null });
+  } catch (error) {
+    console.error('[AshTech Store status]:', error.message);
+    return res.status(502).json({ success: false, error: error.message || 'Erreur de vérification du paiement.' });
+  }
+});
 
 app.get('/api/ashtechpay/countries', checkAuth, async (req, res) => {
   try {
@@ -3959,6 +4214,11 @@ async function upsertDepositOperationLog(details = {}) {
       balanceBefore: details.balanceBefore == null ? null : Number(details.balanceBefore),
       balanceAfter: details.balanceAfter == null ? null : Number(details.balanceAfter),
       source: details.source || 'payment-api',
+      isStoreRecharge: details.isStoreRecharge === true,
+      storeId: details.storeId || null,
+      storeName: details.storeName || null,
+      storeOwnerId: details.storeOwnerId || null,
+      customerEmail: details.customerEmail || null,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     }, { merge: true });
   } catch (error) {
@@ -3999,6 +4259,35 @@ app.post('/api/track-dashboard-visit', async (req, res) => {
   } catch (error) {
     console.error('Erreur /api/track-dashboard-visit:', error);
     return res.json({ success: false, shouldShowPromo: false });
+  }
+});
+
+app.post('/api/track-store-visit', async (req, res) => {
+  const storeId = String(req.body?.storeId || '').trim();
+  const visitorId = String(req.body?.visitorId || '').trim();
+  const dayKey = String(req.body?.dayKey || '').trim();
+  if (!/^[A-Za-z0-9_-]{3,100}$/.test(storeId) || !/^[A-Za-z0-9_-]{8,120}$/.test(visitorId) || !/^\d{8}$/.test(dayKey)) {
+    return res.status(400).json({ success: false, error: 'Données de visite invalides.' });
+  }
+  try {
+    const storeRef = db.collection('stores').doc(storeId);
+    const visitRef = storeRef.collection('visitSessions').doc(dayKey + '_' + sha256Short(visitorId));
+    const result = await db.runTransaction(async transaction => {
+      const [storeDoc, visitDoc] = await Promise.all([transaction.get(storeRef), transaction.get(visitRef)]);
+      if (!storeDoc.exists || String((storeDoc.data() || {}).status || '').toLowerCase() !== 'published') return { tracked: false, reason: 'unpublished' };
+      if (visitDoc.exists) return { tracked: false, duplicate: true };
+      transaction.create(visitRef, { visitorHash: sha256Short(visitorId), dayKey, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+      transaction.set(storeRef.collection('visitStats').doc(dayKey), { visits: admin.firestore.FieldValue.increment(1), updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+      transaction.update(storeRef, {
+        'analytics.totalVisits': admin.firestore.FieldValue.increment(1),
+        'analytics.lastVisitAt': admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return { tracked: true };
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('[Store visits]:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible d’enregistrer la visite.' });
   }
 });
 
@@ -6447,7 +6736,7 @@ adminRouter.get('/orders', async (req, res) => {
     const providerAliases = { mtp:['mtp','morethanpanel'], exo:['exo'], afriqueboost:['afriqueboost','afb'], smmwiz:['smmwiz'], smmgen:['smmgen'] };
 
     const collected = [];
-    const pageFetchLimit = Math.min(500, Math.max(limit, (offset + limit) * ((providerFilter && providerFilter !== 'all') || (statusFilter && statusFilter !== 'all') ? 5 : 1)));
+    const pageFetchLimit = Math.min(250, Math.max(limit, (offset + limit) * ((providerFilter && providerFilter !== 'all') || (statusFilter && statusFilter !== 'all') ? 3 : 1)));
 
     for (const collectionName of ADMIN_ORDER_COLLECTIONS) {
       const ref = db.collection(collectionName);
@@ -6488,14 +6777,8 @@ adminRouter.get('/orders', async (req, res) => {
             console.warn(`[Orders] fallback simple limit ${collectionName}:`, plainErr.message);
           }
         }
-        if (!docsMap.size && !userId && !dateStart && !dateEnd && (!statusFilter || statusFilter === 'all') && (!providerFilter || providerFilter === 'all')) {
-          try {
-            const ultraFallbackSnap = await ref.get();
-            ultraFallbackSnap.docs.forEach(d => docsMap.set(d.id, d));
-          } catch (allErr) {
-            console.warn(`[Orders] fallback complet ${collectionName}:`, allErr.message);
-          }
-        }
+        // Aucun fallback non borné : les autres collections restent consultables
+        // si une requête indexée n'est pas disponible pour cette source.
         const docs = [...docsMap.values()];
 
         for (const doc of docs) {
@@ -6603,6 +6886,15 @@ async function normalizeAdminOrder(doc, collectionName) {
     profitMarginPct: financials.profitMarginPct,
     providerCostEstimated: financials.providerCostEstimated,
     profitEstimated: financials.profitEstimated,
+    source: data.source || (data.orderedFromStore ? 'storefront' : 'direct'),
+    storeId: data.storeId || data.orderedFromStore || null,
+    storeName: data.storeName || null,
+    storeOwnerId: data.storeOwnerId || null,
+    customerEmail: data.customerEmail || null,
+    revenueXAF: Number(data.revenueXAF || data.totalPaid || 0),
+    profitXAF: Number(data.profitXAF || data.profit || 0),
+    configuredMarginPct: Number(data.configuredMarginPct ?? data.storeMargin ?? 0),
+    actualMarginPct: Number(data.actualMarginPct ?? data.profitMarginPct ?? 0),
   };
 }
 
@@ -6904,76 +7196,72 @@ async function verifyAdminDepositDocument(transRef, transData = {}, sourceName =
 // ✅ STORES: ne force pas la date, tri en mémoire
 adminRouter.get('/stores', async (req, res) => {
   try {
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 25, 10), 100);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 10), 100);
     const country = String(req.query.country || '').trim();
-
-    const snap = await db.collection('stores').limit(500).get();
+    const snap = await db.collection('stores').limit(100).get();
     let stores = snap.docs.map(doc => {
       const d = doc.data() || {};
-      const ownerId = d.userId || d.ownerId || d.uid || d.createdBy || d.ownerUid || null;
-      const slug = d.slug || d.username || d.storeSlug || null;
-      const createdAt = d.createdAt || d.dateCreated || d.created_at || d.creationDate || d.date || d.timestamp || null;
+      const a = d.analytics || {};
+      const ownerId = d.ownerId || d.userId || d.uid || d.createdBy || d.ownerUid || null;
+      const revenue = Number(a.totalRevenueXAF || 0);
+      const profit = Number(a.totalProfitXAF || 0);
       return {
         id: doc.id,
         name: d.name || d.storeName || d.title || d.businessName || 'Boutique sans nom',
-        slug,
+        slug: d.slug || d.username || d.storeSlug || null,
         url: d.url || d.storeUrl || d.publicUrl || d.customDomain || null,
         logo: d.logo || d.logoUrl || d.image || d.photo || null,
         ownerId,
-        ownerName: d.ownerName || d.userName || d.displayName || d.owner || null,
+        ownerName: d.ownerName || d.userName || d.displayName || null,
         ownerEmail: d.email || d.ownerEmail || null,
         country: d.country || null,
         status: d.status || (d.active === false ? 'inactive' : 'active'),
-        createdAt,
-        _createdMs: getTimestampMs(createdAt),
+        createdAt: d.createdAt || d.dateCreated || d.created_at || d.creationDate || d.date || d.timestamp || null,
+        totalVisits: Number(a.totalVisits || d.totalVisits || 0),
+        totalOrders: Number(a.totalOrders || d.totalOrders || 0),
+        totalCustomers: Number(a.totalCustomers || d.totalCustomers || 0),
+        totalRevenueXAF: revenue,
+        totalProfitXAF: profit,
+        configuredMarginPct: Number(d.margin || 0),
+        actualMarginPct: revenue > 0 ? Math.round((profit / revenue) * 10000) / 100 : 0,
+        rechargeCount: Number(a.rechargeCount || 0),
+        totalRechargesXAF: Number(a.totalRechargesXAF || 0),
       };
     });
-
     if (country) {
       const aliases = new Set(getCountryAliases(country).map(v => String(v).toLowerCase()));
       stores = stores.filter(s => aliases.has(String(s.country || '').toLowerCase()));
     }
-
-    stores.sort((a, b) => b._createdMs - a._createdMs);
-
-    const totalAvailable = stores.length;
-    stores = stores.slice(0, limit).map(s => { delete s._createdMs; return s; });
-
-    const ownerIds = [...new Set(stores.map(s => s.ownerId).filter(Boolean))];
-    const ownerSnaps = await Promise.all(ownerIds.map(id => db.collection('users').doc(id).get()));
-    const owners = new Map(ownerSnaps.filter(s => s.exists).map(s => {
-      const u = s.data() || {};
-      return [s.id, {
-        name: u.displayName || u.username || u.name || u.fullName || null,
-        email: u.email || null,
-        country: u.country || u.countryCode || u.country_code || null,
-        phone: u.phone || u.whatsapp || null,
-        balance: Number(u.balance || 0),
-        createdAt: u.createdAt || u.created_at || null,
-      }];
-    }));
-
-    for (const store of stores) {
-      const owner = owners.get(store.ownerId);
-      if (owner) {
-        store.ownerName = store.ownerName || owner.name;
-        store.ownerEmail = store.ownerEmail || owner.email;
-        store.ownerCountry = owner.country || null;
-        store.ownerPhone = owner.phone || null;
-        store.ownerBalance = owner.balance;
-        store.ownerCreatedAt = owner.createdAt;
-        if (!store.country) store.country = owner.country;
-      }
-    }
-
-    return res.json({ success: true, stores, total: totalAvailable, pageSize: limit, nextCursor: null });
+    stores.sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
+    const totalSnap = await db.collection('stores').count().get().catch(() => null);
+    const total = Number(totalSnap?.data()?.count || snap.size);
+    const visible = stores.slice(0, limit);
+    const totals = visible.reduce((acc, s) => {
+      acc.visits += s.totalVisits; acc.orders += s.totalOrders; acc.customers += s.totalCustomers;
+      acc.revenueXAF += s.totalRevenueXAF; acc.profitXAF += s.totalProfitXAF;
+      acc.rechargesXAF += s.totalRechargesXAF; acc.rechargeCount += s.rechargeCount;
+      return acc;
+    }, { visits: 0, orders: 0, customers: 0, revenueXAF: 0, profitXAF: 0, rechargesXAF: 0, rechargeCount: 0 });
+    const top = (key, direction) => [...visible].sort((a,b) => direction * (Number(a[key]||0)-Number(b[key]||0)))[0] || null;
+    return res.json({
+      success: true, stores: visible, total, pageSize: limit, nextCursor: null,
+      summary: {
+        ...totals,
+        actualMarginPct: totals.revenueXAF > 0 ? Math.round((totals.profitXAF / totals.revenueXAF) * 10000) / 100 : 0,
+        topVisited: top('totalVisits', -1),
+        topRevenue: top('totalRevenueXAF', -1),
+        topProfit: top('totalProfitXAF', -1),
+        limitedToFirst100: snap.size >= 100,
+      },
+      note: 'Les statistiques affichées reposent sur les compteurs agrégés des boutiques. Les totaux récapitulatifs portent sur la liste chargée (100 boutiques maximum).',
+    });
   } catch (error) {
     console.error('Erreur /api/admin/stores:', error);
     return res.status(500).json({ success: false, error: 'Impossible de charger les boutiques.' });
   }
 });
 
-// ✅ DEPOSITS: support dateStart/dateEnd + tri mémoire
+// ✅ DEPOSITS: support dateStart/dateEnd + tri mémoire// ✅ DEPOSITS: support dateStart/dateEnd + tri mémoire
 // ✅ FIX #12 : transactions → providerFallback 'Swychr' + creditKeys priorise amountXAF
 adminRouter.get('/operations', async (req, res) => {
   try {
@@ -6991,6 +7279,9 @@ adminRouter.get('/operations', async (req, res) => {
         id: doc.id, type: d.type || 'operation', category: d.category || 'autre', action: d.action || 'Opération',
         userId: d.userId || null, amountXAF: Number(d.amountXAF || 0), provider: d.provider || null,
         transactionId: d.transactionId || d.reference || null, status: d.status || 'UNKNOWN',
+        isStoreRecharge: d.isStoreRecharge === true, storeId: d.storeId || null,
+        storeName: d.storeName || null, storeOwnerId: d.storeOwnerId || null,
+        customerEmail: d.customerEmail || null,
         balanceBefore: d.balanceBefore == null ? null : Number(d.balanceBefore),
         balanceAfter: d.balanceAfter == null ? null : Number(d.balanceAfter), createdAt: d.createdAt || null,
       };
@@ -7117,6 +7408,11 @@ adminRouter.get('/deposits', async (req, res) => {
             userId: d.userId || d.uid || d.user_id || null,
             userName: d.userName || d.displayName || d.name || d.customer_name || d.username || null,
             userEmail: d.email || d.userEmail || d.customer_email || null,
+            isStoreRecharge: d.isStoreRecharge === true || !!d.storeId,
+            storeId: d.storeId || null,
+            storeName: d.storeName || null,
+            storeOwnerId: d.storeOwnerId || (d.isStoreRecharge ? d.userId : null),
+            customerEmail: d.customerEmail || (d.isStoreRecharge ? d.email : null),
             provider: d.provider || d.paymentProvider || source.providerFallback,
             status: rawStatus, requestedAmount: amount,
             requestedCurrency: pick(source.currencyKeys) || 'XAF',
