@@ -2,11 +2,12 @@
   'use strict';
   const API_URL = '/api/price-simulator/catalog';
   const FLOWS = [
-    { key: 'standard', label: 'Commande standard', page: 'commander.html' },
-    { key: 'reseller', label: 'Commande revendeur', page: 'commande-revendeur.html' },
-    { key: 'automatic', label: 'Commande automatique', page: 'commande-automatique.html' },
-    { key: 'advanced', label: 'Commande avancée', page: 'commande-avancee.html' }
+    { key: 'standard', label: 'Commande standard', page: 'commander.html', icon: 'fa-cart-shopping' },
+    { key: 'reseller', label: 'Commande revendeur', page: 'commande-revendeur.html', icon: 'fa-crown' },
+    { key: 'automatic', label: 'Commande automatique', page: 'commande-automatique.html', icon: 'fa-robot' },
+    { key: 'advanced', label: 'Commande avancée', page: 'commande-avancee.html', icon: 'fa-wand-magic-sparkles' }
   ];
+
   const formatNumber = value => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.max(0, Math.round(Number(value) || 0)));
   const formatPrice = value => formatNumber(value) + ' FCFA';
 
@@ -41,25 +42,48 @@
   }
 
   function mount(root, catalog) {
-    const variant = root.dataset.variant === 'full' ? 'full' : 'compact';
+    const variant = root.dataset.variant === 'compact' ? 'compact' : 'full';
     root.innerHTML = [
-      '<div class="sbh-sim-shell ' + (variant === 'full' ? 'sbh-sim-shell-full' : 'sbh-sim-shell-compact') + '">',
+      '<div class="sbh-sim-shell sbh-sim-shell-' + variant + '">',
         '<div class="sbh-sim-card">',
           '<div class="sbh-sim-grid">',
-            '<div class="sbh-sim-field"><label>Type de commande</label><select data-role="flow" aria-label="Type de commande"></select></div>',
-            '<div class="sbh-sim-field"><label>Plateforme</label><select data-role="platform" aria-label="Plateforme" disabled><option value="">Chargement...</option></select></div>',
-            '<div class="sbh-sim-field" style="grid-column:1/-1;"><label>Service</label><select data-role="service" aria-label="Service" disabled><option value="">Choisissez d’abord une plateforme</option></select></div>',
+            '<div class="sbh-sim-field">',
+              '<label class="sbh-sim-label" for="sbh-sim-flow-' + root.id + '"><i class="fa-solid fa-layer-group"></i> Type de commande</label>',
+              '<div class="sbh-sim-select-wrap"><select id="sbh-sim-flow-' + root.id + '" data-role="flow" aria-label="Type de commande"></select></div>',
+              '<small class="sbh-sim-field-hint" data-role="flowHint">Choisissez le parcours qui vous convient.</small>',
+            '</div>',
+            '<div class="sbh-sim-field">',
+              '<label class="sbh-sim-label" for="sbh-sim-platform-' + root.id + '"><i class="fa-solid fa-globe"></i> Plateforme</label>',
+              '<div class="sbh-sim-select-wrap"><select id="sbh-sim-platform-' + root.id + '" data-role="platform" aria-label="Plateforme" disabled></select></div>',
+              '<small class="sbh-sim-field-hint" data-role="platformHint">Sélectionnez le réseau à développer.</small>',
+            '</div>',
+            '<div class="sbh-sim-field sbh-sim-field-wide">',
+              '<label class="sbh-sim-label" for="sbh-sim-service-' + root.id + '"><i class="fa-solid fa-sparkles"></i> Service à simuler</label>',
+              '<div class="sbh-sim-select-wrap"><select id="sbh-sim-service-' + root.id + '" data-role="service" aria-label="Service" disabled></select></div>',
+              '<small class="sbh-sim-field-hint" data-role="serviceHint">Le tarif du service sélectionné sera utilisé pour le calcul.</small>',
+            '</div>',
           '</div>',
           '<div class="sbh-sim-quantity" data-role="quantityBox" hidden>',
-            '<div class="sbh-sim-quantity-head"><label>Quantité souhaitée</label><output class="sbh-sim-quantity-output" data-role="quantityValue">1</output></div>',
-            '<input class="sbh-sim-range" type="range" data-role="quantity" min="1" max="1" step="1" value="1" aria-label="Quantité souhaitée">',
+            '<div class="sbh-sim-quantity-head">',
+              '<span class="sbh-sim-quantity-title"><i class="fa-solid fa-sliders"></i> Quantité souhaitée</span>',
+              '<output class="sbh-sim-quantity-output" data-role="quantityValue" aria-live="polite">1</output>',
+            '</div>',
+            '<div class="sbh-sim-slider-row">',
+              '<button type="button" class="sbh-sim-stepper" data-role="minus" aria-label="Diminuer la quantité"><i class="fa-solid fa-minus"></i></button>',
+              '<input class="sbh-sim-range" type="range" data-role="quantity" min="1" max="1" step="1" value="1" aria-label="Quantité souhaitée">',
+              '<button type="button" class="sbh-sim-stepper" data-role="plus" aria-label="Augmenter la quantité"><i class="fa-solid fa-plus"></i></button>',
+            '</div>',
             '<div class="sbh-sim-range-scale"><span data-role="minimum">1</span><span data-role="maximum">1</span></div>',
           '</div>',
           '<div class="sbh-sim-result">',
-            '<div><div class="sbh-sim-result-label">Prix total</div><div class="sbh-sim-result-price" data-role="total">—</div><div class="sbh-sim-result-detail" data-role="detail">Sélectionnez un service pour calculer le prix.</div></div>',
-            '<a class="sbh-sim-cta" data-role="cta" href="commander.html" aria-disabled="true">Passer commande <i class="fas fa-arrow-right"></i></a>',
+            '<div class="sbh-sim-result-left">',
+              '<div class="sbh-sim-result-label"><i class="fa-solid fa-calculator"></i> ESTIMATION DU PRIX TOTAL</div>',
+              '<div class="sbh-sim-result-price" data-role="total" aria-live="polite">—</div>',
+              '<div class="sbh-sim-result-detail" data-role="detail">Choisissez un service pour afficher son prix.</div>',
+            '</div>',
+            '<a class="sbh-sim-cta" data-role="cta" href="#" aria-disabled="true">Continuer vers la commande <i class="fa-solid fa-arrow-right"></i></a>',
           '</div>',
-          '<p class="sbh-sim-note" data-role="note">Les tarifs affichés sont calculés à partir des catalogues de services actuellement disponibles.</p>',
+          '<p class="sbh-sim-note" data-role="note"><i class="fa-solid fa-circle-info"></i><span>Cette simulation ne déclenche aucune commande et ne débite aucun solde.</span></p>',
         '</div>',
       '</div>'
     ].join('');
@@ -76,15 +100,18 @@
     const detailLabel = root.querySelector('[data-role="detail"]');
     const noteLabel = root.querySelector('[data-role="note"]');
     const cta = root.querySelector('[data-role="cta"]');
+    const minusButton = root.querySelector('[data-role="minus"]');
+    const plusButton = root.querySelector('[data-role="plus"]');
 
     const availableFlows = FLOWS.filter(flow => Array.isArray(catalog.paths && catalog.paths[flow.key]) && catalog.paths[flow.key].length);
     setOptions(flowSelect, FLOWS.map(flow => {
       const available = availableFlows.some(item => item.key === flow.key);
       return { value: flow.key, label: flow.label + (available ? '' : ' — indisponible') };
-    }), 'Choisir un parcours');
+    }), 'Sélectionner un parcours');
     Array.from(flowSelect.options).forEach(option => {
       if (option.value && !availableFlows.some(flow => flow.key === option.value)) option.disabled = true;
     });
+
     const defaultFlow = availableFlows.some(flow => flow.key === 'standard') ? 'standard' : (availableFlows[0] && availableFlows[0].key);
     flowSelect.value = defaultFlow || '';
 
@@ -99,6 +126,8 @@
       detailLabel.textContent = message;
       cta.setAttribute('aria-disabled', 'true');
       cta.href = '#';
+      minusButton.disabled = true;
+      plusButton.disabled = true;
     }
 
     function refreshPlatforms() {
@@ -111,21 +140,28 @@
       });
       const platforms = [...counts.entries()].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0], 'fr'));
       platformSelect.disabled = !platforms.length;
-      setOptions(platformSelect, platforms.map(([name,count]) => ({ value: name, label: name + ' (' + formatNumber(count) + ')' })), platforms.length ? 'Choisir une plateforme' : 'Aucune offre disponible');
+      setOptions(platformSelect, platforms.map(([name,count]) => ({
+        value: name,
+        label: name + ' · ' + formatNumber(count) + ' service' + (count > 1 ? 's' : '')
+      })), platforms.length ? 'Sélectionner une plateforme' : 'Aucune offre disponible');
       serviceSelect.disabled = true;
-      setOptions(serviceSelect, [], 'Choisissez une plateforme');
-      quantityBox.hidden = true;
-      clearQuote(platforms.length ? 'Choisissez une plateforme et un service.' : 'Ce parcours est momentanément indisponible.');
+      setOptions(serviceSelect, [], 'Sélectionnez d’abord une plateforme');
+      clearQuote(platforms.length ? 'Choisissez un service pour afficher le montant.' : 'Ce parcours est momentanément indisponible.');
+
+      const flowHint = root.querySelector('[data-role="flowHint"]');
+      if (currentFlow && currentFlow.key === 'reseller') {
+        flowHint.textContent = catalog.personalizedDiscount
+          ? 'Votre remise revendeur personnelle est prise en compte.'
+          : 'La remise revendeur indicative sera confirmée après connexion.';
+        noteLabel.querySelector('span').textContent = 'La remise revendeur est estimée à partir des conditions de votre parcours ; le tarif final sera confirmé à la commande.';
+      } else {
+        flowHint.textContent = 'Choisissez le parcours correspondant à votre commande.';
+        noteLabel.querySelector('span').textContent = 'Le montant est estimé à partir du catalogue disponible. Aucune commande n’est passée pendant cette simulation.';
+      }
+
       if (platforms.length) {
         platformSelect.value = platforms[0][0];
         refreshServices();
-      }
-      if (currentFlow && currentFlow.key === 'reseller') {
-        noteLabel.textContent = catalog.personalizedDiscount
-          ? 'Votre remise revendeur personnelle est prise en compte dans ce calcul.'
-          : 'Simulation revendeur indicative ; votre taux personnel sera appliqué après connexion.';
-      } else {
-        noteLabel.textContent = 'Tarif calculé à partir du catalogue actuellement disponible. Le montant est recalculé dès que vous changez le service ou la quantité.';
       }
     }
 
@@ -134,16 +170,28 @@
       const filtered = services.filter(service => (service.platform || 'Autre') === platform);
       const sorted = filtered.slice().sort((a,b) => String(a.name).localeCompare(String(b.name), 'fr'));
       serviceSelect.disabled = !sorted.length;
-      setOptions(serviceSelect, sorted.map(service => ({
-        value: service.id,
-        label: service.name + ' · ' + (service.pricingMode === 'package' ? 'forfait' :
-          (service.pricingMode === 'per_unit' ? formatPrice(service.priceXAF) + '/unité' : formatPrice(service.priceXAF) + '/1 000'))
-      })), sorted.length ? 'Choisir un service' : 'Aucun service sur cette plateforme');
-      clearQuote('Choisissez le service à simuler.');
+      setOptions(serviceSelect, sorted.map(service => {
+        const pricing = service.pricingMode === 'package' ? 'Forfait' :
+          (service.pricingMode === 'per_unit' ? formatPrice(service.priceXAF) + ' / unité' : formatPrice(service.priceXAF) + ' / 1 000');
+        return { value: service.id, label: service.name + '  ·  ' + pricing };
+      }), sorted.length ? 'Sélectionner un service' : 'Aucun service sur cette plateforme');
+
+      root.querySelector('[data-role="serviceHint"]').textContent = sorted.length
+        ? formatNumber(sorted.length) + ' service' + (sorted.length > 1 ? 's disponibles' : ' disponible') + ' sur cette plateforme.'
+        : 'Aucun service disponible sur cette plateforme pour ce parcours.';
+      clearQuote(sorted.length ? 'Sélectionnez le service à estimer.' : 'Essayez une autre plateforme.');
       if (sorted.length) {
         serviceSelect.value = String(sorted[0].id);
         selectService();
       }
+    }
+
+    function updateStepperState() {
+      const value = Number(quantitySlider.value) || 1;
+      const min = Number(quantitySlider.min) || 1;
+      const max = Number(quantitySlider.max) || min;
+      minusButton.disabled = quantitySlider.disabled || value <= min;
+      plusButton.disabled = quantitySlider.disabled || value >= max;
     }
 
     function selectService() {
@@ -186,12 +234,17 @@
       }
 
       totalLabel.textContent = formatPrice(total);
-      const unit = selectedService.pricingMode === 'package' ? 'Forfait' :
+      totalLabel.classList.remove('is-updated');
+      void totalLabel.offsetWidth;
+      totalLabel.classList.add('is-updated');
+
+      const unit = selectedService.pricingMode === 'package' ? 'Prix du forfait' :
         (selectedService.pricingMode === 'per_unit' ? formatPrice(selectedService.priceXAF) + ' par unité' :
           formatPrice(selectedService.priceXAF) + ' pour 1 000');
-      detailLabel.textContent = unit + (currentFlow.key === 'reseller' ? ' · remise comprise' : '');
+      detailLabel.textContent = unit + (currentFlow.key === 'reseller' ? ' · remise estimée comprise' : '');
       cta.href = buildOrderUrl(currentFlow, selectedService, quantity);
       cta.setAttribute('aria-disabled', 'false');
+      updateStepperState();
     }
 
     flowSelect.addEventListener('change', refreshPlatforms);
@@ -199,20 +252,28 @@
     serviceSelect.addEventListener('change', selectService);
     quantitySlider.addEventListener('input', updateQuote);
     quantitySlider.addEventListener('change', updateQuote);
+    minusButton.addEventListener('click', () => {
+      quantitySlider.value = String(Math.max(Number(quantitySlider.min), Number(quantitySlider.value) - 1));
+      updateQuote();
+    });
+    plusButton.addEventListener('click', () => {
+      quantitySlider.value = String(Math.min(Number(quantitySlider.max), Number(quantitySlider.value) + 1));
+      updateQuote();
+    });
 
     if (!availableFlows.length) {
       flowSelect.disabled = true;
       platformSelect.disabled = true;
       serviceSelect.disabled = true;
       clearQuote('Aucun catalogue n’est disponible pour le moment. Réessayez plus tard.');
-      noteLabel.textContent = 'Le service de tarification est temporairement indisponible.';
+      noteLabel.querySelector('span').textContent = 'Le service de tarification est temporairement indisponible.';
       return;
     }
     refreshPlatforms();
   }
 
   function showLoadError(root) {
-    root.innerHTML = '<div class="sbh-sim-state"><strong>Simulateur momentanément indisponible</strong>Impossible de charger les tarifs actuels. Réessayez dans quelques instants.</div>';
+    root.innerHTML = '<div class="sbh-sim-state"><strong>Simulateur momentanément indisponible</strong><small>Impossible de charger les tarifs actuels. Réessayez dans quelques instants.</small></div>';
   }
 
   const roots = Array.from(document.querySelectorAll('#priceSimulatorWidget, #priceSimulatorFull'));
@@ -222,7 +283,7 @@
   async function loadAndRender(user) {
     const sequence = ++requestSequence;
     roots.forEach(root => {
-      root.innerHTML = '<div class="sbh-sim-state"><strong>Chargement du catalogue…</strong>Récupération des tarifs actuels.</div>';
+      root.innerHTML = '<div class="sbh-sim-loading"><span class="sbh-sim-loader"></span><strong>Préparation du simulateur</strong><small>Chargement des services et des tarifs disponibles…</small></div>';
     });
 
     try {
