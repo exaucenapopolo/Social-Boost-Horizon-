@@ -158,9 +158,16 @@ export default async function handler(req, res) {
         if (typeof link !== 'string' || !/^https?:\/\//i.test(link) || link.length > 800) {
             return res.status(400).json({ success: false, error: 'Lien invalide.' });
         }
-        const cost = isPackage
+        const baseCost = isPackage
             ? priceXAFPer1000
             : (isPerUnit ? priceXAFPer1000 * finalQuantity : Math.round(priceXAFPer1000 * finalQuantity / 1000));
+        const resellerDiscountRate = isResellerOrder
+            ? Math.min(99, Math.max(0, Number(userData.discountRate || 5)))
+            : 0;
+        const resellerDiscountAmount = isResellerOrder
+            ? Math.round(baseCost * resellerDiscountRate / 100)
+            : 0;
+        const cost = baseCost - resellerDiscountAmount;
         const unitPrice = Math.round(cost / finalQuantity);
         if (!Number.isSafeInteger(cost) || cost <= 0) return res.status(503).json({ success: false, error: 'Impossible de calculer le tarif du service.' });
         let exactCustomerPrice = cost;
@@ -274,6 +281,9 @@ export default async function handler(req, res) {
                 link: link,
                 quantity: finalQuantity,
                 cost: cost,
+                originalCost: baseCost,
+                resellerDiscountAmount: resellerDiscountAmount,
+                resellerDiscountRate: resellerDiscountRate,
                 unitPrice: unitPrice, 
                 status: 'En attente',
                 isRefunded: false, 
@@ -297,7 +307,9 @@ export default async function handler(req, res) {
         return res.status(200).json({ 
             success: true, 
             orderId: finalFormattedOrderId, 
-            newBalance: newBalance 
+            newBalance: newBalance,
+            savings: resellerDiscountAmount,
+            discountRate: resellerDiscountRate 
         });
 
     } catch (error) {

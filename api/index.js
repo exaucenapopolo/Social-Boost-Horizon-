@@ -366,6 +366,230 @@ app.put('/api/user/favorites', checkAuth, async (req, res) => {
 });
 
 
+
+const PUBLIC_STANDARD_HISTORY_COLLECTIONS = ['commandes', 'orders_standard_revendeur', 'orders'];
+const PUBLIC_STANDARD_HISTORY_OWNER_FIELDS = [
+  'userId', 'uid', 'user_id', 'userID', 'customerUid', 'customerId', 'clientId', 'userUid',
+  'ownerId', 'ownerUid', 'buyerId', 'buyerUid', 'clientUid', 'creatorId', 'createdBy'
+];
+
+app.get('/api/user/standard-order-history', checkAuth, async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  try {
+    const uid = String(req.user.uid || '');
+    if (!uid) return res.status(401).json({ success: false, error: 'Session utilisateur invalide.' });
+
+    const collectionResults = await Promise.all(PUBLIC_STANDARD_HISTORY_COLLECTIONS.map(async (collectionName) => {
+      const fieldResults = await Promise.all(PUBLIC_STANDARD_HISTORY_OWNER_FIELDS.map(async (field) => {
+        try {
+          const snapshot = await db.collection(collectionName).where(field, '==', uid).limit(500).get();
+          return { ok: true, docs: snapshot.docs };
+        } catch (error) {
+          console.warn('[Standard order history] ' + collectionName + '.' + field + ':', error.message);
+          return { ok: false, docs: [] };
+        }
+      }));
+      return { collectionName, fieldResults };
+    }));
+
+    const successfulQueries = collectionResults.reduce((total, item) =>
+      total + item.fieldResults.filter(result => result.ok).length, 0);
+    const failedQueries = collectionResults.reduce((total, item) =>
+      total + item.fieldResults.filter(result => !result.ok).length, 0);
+    if (!successfulQueries) {
+      return res.status(503).json({ success: false, error: 'Impossible de consulter votre historique pour le moment.' });
+    }
+
+    const documents = [];
+    collectionResults.forEach(({ collectionName, fieldResults }) => {
+      const byId = new Map();
+      fieldResults.forEach(result => result.docs.forEach(doc => byId.set(doc.id, doc)));
+      byId.forEach(doc => documents.push({ collectionName, doc }));
+    });
+
+    const ordersByReference = new Map();
+    for (const item of documents) {
+      const raw = item.doc.data() || {};
+      const belongsToUser = PUBLIC_STANDARD_HISTORY_OWNER_FIELDS.some(field =>
+        String(raw[field] == null ? '' : raw[field]) === uid);
+      if (!belongsToUser) continue;
+
+      const reference = String(raw.orderId || raw.order_id || raw.reference || raw.numeroCommande ||
+        (item.collectionName + ':' + item.doc.id));
+      if (ordersByReference.has(reference)) continue;
+
+      const dateValue = raw.createdAt || raw.date || raw.created_at || raw.timestamp || raw.dateCreated || raw.paidAt || null;
+      const dateMs = getTimestampMs(dateValue);
+      const quantity = Number(raw.quantity ?? raw.qty ?? raw.quantite ?? raw.orderQuantity ?? 0) || 0;
+      const amount = Number(raw.totalCost ?? raw.finalCost ?? raw.cost ?? raw.originalPrice ??
+        raw.amountPaid ?? raw.amount ?? raw.totalPrice ?? raw.priceXAF ?? raw.price ?? 0) || 0;
+
+      ordersByReference.set(reference, {
+        ...raw,
+        id: item.collectionName === 'commandes' ? item.doc.id : item.collectionName + '__' + item.doc.id,
+        orderId: raw.orderId || raw.order_id || raw.reference || null,
+        serviceName: raw.serviceName || raw.service_name || raw.service || raw.nomService || raw.name || 'Service',
+        platform: raw.platform || raw.socialNetwork || raw.network || '',
+        link: raw.link || raw.url || raw.target || '',
+        quantity,
+        cost: amount,
+        totalCost: raw.totalCost != null ? raw.totalCost : undefined,
+        status: raw.status || raw.orderStatus || raw.state || 'En attente',
+        createdAt: dateMs ? new Date(dateMs).toISOString() : null,
+        exoOrderId: raw.exoOrderId || raw.providerOrderId || raw.provider_order_id || raw.apiOrderId || raw.supplierOrderId || null,
+        exoRemains: raw.exoRemains ?? raw.providerRemains ?? raw.remains ?? raw.remaining ?? quantity,
+        startCount: raw.startCount ?? raw.providerStartCount ?? raw.start_count ?? 0,
+        contact: raw.contact || raw.contactInfo || raw.contact_info || '',
+        comments: raw.comments || raw.customComments || raw.commentaires || raw.commentaires_personnalises || '',
+        isRefunded: Boolean(raw.isRefunded ?? raw.refunded ?? false),
+        refundAmount: Number(raw.refundAmount ?? raw.refundedAmount ?? 0) || 0,
+        isResellerOrder: Boolean(raw.isResellerOrder ?? raw.isReseller ?? raw.resellerOrder ??
+          /revendeur|reseller/i.test(String(raw.orderType || raw.type || raw.source || ''))),
+        sourceCollection: item.collectionName,
+      });
+    }
+
+    const orders = [...ordersByReference.values()].sort((a, b) =>
+      getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
+    return res.json({ success: true, orders, total: orders.length, partial: failedQueries > 0 });
+  } catch (error) {
+    console.error('[Standard order history] Lecture impossible:', error);
+    return res.status(500).json({ success: false, error: 'Une erreur est survenue pendant le chargement de votre historique.' });
+  }
+});
+
+let _publicPriceCatalogCache = null;
+let _publicPriceCatalogCacheExpiresAt = 0;
+let _publicPriceCatalogInFlight = null;
+
+function getPublicCatalogArray(value) {
+  if (Array.isArray(value)) return value;
+  if (Array.isArray(value && value.services)) return value.services;
+  return [];
+}
+
+function normalizePublicPriceService(service, mode, fxRate, multiplier) {
+  const idValue = service && (service.service ?? service.id);
+  const name = String(service && (service.name || service.service_name) || '').trim();
+  const rate = Number(service && service.rate);
+  if (idValue == null || !name || !Number.isFinite(rate) || rate <= 0) return null;
+
+  const type = String(service.type || '').toLowerCase();
+  const isPackage = type.includes('package');
+  const isPerUnit = mode === 'standard' && (
+    type.includes('per unit') || type.includes('per one') || type.includes('per 1')
+  );
+  let priceXAF;
+  if (mode === 'standard') {
+    priceXAF = Math.round(Math.round(rate * fxRate) * multiplier);
+  } else {
+    priceXAF = Math.round(rate * fxRate * multiplier);
+  }
+  if (!Number.isSafeInteger(priceXAF) || priceXAF <= 0) return null;
+
+  const minimum = Math.max(1, Number.parseInt(service.min, 10) || 1);
+  const maximumRaw = Number.parseInt(service.max, 10) || 1000000;
+  const maximum = isPackage ? 1 : Math.max(minimum, maximumRaw);
+  const id = mode === 'automatic' ? 'mtp:' + String(idValue) : String(idValue);
+  return {
+    id,
+    name,
+    platform: detectPlatformName(name, String(service.category || '')),
+    category: String(service.category || ''),
+    priceXAF,
+    min: isPackage ? 1 : minimum,
+    max: maximum,
+    pricingMode: isPackage ? 'package' : (isPerUnit ? 'per_unit' : 'per_1000'),
+    isCustomComments: type.includes('custom comments'),
+  };
+}
+
+async function buildPublicPriceCatalog() {
+  const exoFxRate = Number(process.env.EXO_USD_TO_XAF) || 650;
+  const exoMultiplier = Number(process.env.EXO_PROFIT_MULTIPLIER) || 1.51;
+  const [exoResult, mtpResult, advancedResult] = await Promise.allSettled([
+    callExo({ action: 'services' }),
+    callMTP({ action: 'services' }),
+    callAfriqueBoost({ action: 'services' }),
+  ]);
+
+  const exoRaw = exoResult.status === 'fulfilled' ? getPublicCatalogArray(exoResult.value) : [];
+  const mtpRaw = mtpResult.status === 'fulfilled' ? getPublicCatalogArray(mtpResult.value) : [];
+  const advancedRaw = advancedResult.status === 'fulfilled' ? getPublicCatalogArray(advancedResult.value) : [];
+
+  const standardServices = exoRaw.map(item =>
+    normalizePublicPriceService(item, 'standard', exoFxRate, exoMultiplier)).filter(Boolean);
+  const automaticServices = mtpRaw.map(item =>
+    normalizePublicPriceService(item, 'automatic', 650, MTP_MULTIPLIER)).filter(Boolean);
+  const advancedServices = advancedRaw.map(item =>
+    normalizePublicPriceService(item, 'advanced', 1, AFB_MULTIPLIER)).filter(Boolean);
+
+  const paths = {
+    standard: standardServices,
+    reseller: standardServices,
+    automatic: automaticServices,
+    advanced: advancedServices,
+  };
+  const unavailableModes = Object.keys(paths).filter(key => !paths[key].length);
+  const totalServices = standardServices.length + automaticServices.length + advancedServices.length;
+  if (!totalServices) throw new Error('Aucun catalogue de services n’est actuellement disponible.');
+
+  return { paths, unavailableModes, updatedAt: new Date().toISOString() };
+}
+
+app.get('/api/price-simulator/catalog', async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  try {
+    let catalog;
+    if (_publicPriceCatalogCache && Date.now() < _publicPriceCatalogCacheExpiresAt) {
+      catalog = _publicPriceCatalogCache;
+    } else {
+      if (!_publicPriceCatalogInFlight) {
+        _publicPriceCatalogInFlight = buildPublicPriceCatalog()
+          .then(value => {
+            _publicPriceCatalogCache = value;
+            _publicPriceCatalogCacheExpiresAt = Date.now() + 60000;
+            return value;
+          })
+          .finally(() => { _publicPriceCatalogInFlight = null; });
+      }
+      catalog = await _publicPriceCatalogInFlight;
+    }
+
+    let resellerDiscountRate = 5;
+    let personalizedDiscount = false;
+    const authorization = String(req.headers.authorization || '');
+    if (authorization.startsWith('Bearer ')) {
+      try {
+        const decoded = await admin.auth().verifyIdToken(authorization.slice(7));
+        const userSnapshot = await db.collection('users').doc(decoded.uid).get();
+        const userData = userSnapshot.exists ? userSnapshot.data() || {} : {};
+        if (userData.isReseller === true) {
+          const savedRate = Number(userData.discountRate || 5);
+          resellerDiscountRate = Math.min(99, Math.max(0, Number.isFinite(savedRate) ? savedRate : 5));
+          personalizedDiscount = true;
+        }
+      } catch (authError) {
+        console.warn('[Price simulator] Remise personnalisée non disponible:', authError.message);
+      }
+    }
+
+    return res.json({
+      success: true,
+      ...catalog,
+      resellerDiscountRate,
+      personalizedDiscount,
+    });
+  } catch (error) {
+    console.error('[Price simulator] Catalogue public indisponible:', error);
+    return res.status(503).json({
+      success: false,
+      error: 'Le catalogue des tarifs est momentanément indisponible. Réessayez dans quelques instants.',
+    });
+  }
+});
+
+
 const AVAILABILITY_CATALOG = Object.freeze({
   payment_card: { type: 'payment', label: 'Carte bancaire / PayPal', page: 'paiement-carte.html', message: 'Le paiement par carte bancaire et PayPal est temporairement en maintenance.' },
   payment_cameroon: { type: 'payment', label: 'Mobile Money Cameroun', page: 'fonds.html', message: 'Le paiement Mobile Money au Cameroun est temporairement en maintenance.' },

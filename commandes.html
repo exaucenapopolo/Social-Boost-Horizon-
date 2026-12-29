@@ -959,7 +959,7 @@
           const totalCost = order.totalCost != null ? order.totalCost : (order.finalCost != null ? order.finalCost : (order.originalPrice != null ? order.originalPrice : (order.cost != null ? order.cost : 0)));
           const statusText = order.status || 'N/A';
           const contact = order.contact || order.contactInfo || '';
-          const hasSupplierId = !!order.exoOrderId;
+          const hasSupplierId = !!order.exoOrderId && (!order.sourceCollection || order.sourceCollection === 'commandes');
           const exoRemains = order.exoRemains !== undefined ? order.exoRemains : quantity;
           const delivered = quantity - exoRemains;
           const progress = calculateProgress(order);
@@ -1083,7 +1083,7 @@
                 </div>
                 ${shareOrder(shareData)}
                 
-                <div class="exo-actions">
+                <div class="exo-actions" style="${order.sourceCollection && order.sourceCollection !== 'commandes' ? 'display:none;' : ''}">
                   <button class="exo-btn status" onclick="event.stopPropagation(); checkExoStatus('${docId}')"><i class="fas fa-search"></i> Vérifier le statut</button>
                   <button class="exo-btn refill" onclick="event.stopPropagation(); requestExoRefill('${docId}')"><i class="fas fa-redo"></i> Refill</button>
                   ${canCancel ? `<button class="exo-btn cancel" onclick="event.stopPropagation(); cancelExoOrder('${docId}')"><i class="fas fa-times"></i> Annuler</button>` : ''}
@@ -1130,7 +1130,7 @@
 
         const activeOrders = orders.filter(o => {
             const st = (o.status || '').toLowerCase();
-            return o.exoOrderId && (st.includes('en attente') || st.includes('en cours'));
+            return o.exoOrderId && (!o.sourceCollection || o.sourceCollection === 'commandes') && (st.includes('en attente') || st.includes('en cours'));
         });
 
         if (activeOrders.length === 0) return;
@@ -1165,41 +1165,39 @@
       }
 
       async function fetchOrders() {
-        if (!currentUid) return;
-        ordersList.innerHTML = '<div style="text-align:center;padding:40px;"><i class="fas fa-spinner fa-spin" style="font-size:2rem;color:var(--light-blue);"></i><p>Chargement...</p></div>';
+        if (!currentUid || !auth.currentUser) return;
+        ordersList.innerHTML = '<div style="text-align:center;padding:40px;"><i class="fas fa-spinner fa-spin" style="font-size:2rem;color:var(--light-blue);"></i><p>Chargement de votre historique...</p></div>';
         loadMoreContainer.style.display = 'none';
-        
+
         try {
-          const querySnapshot = await db.collection("commandes").where("userId", "==", currentUid).get();
-          
-          if (querySnapshot.empty) {
-            ordersList.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-light);"><i class="fas fa-inbox" style="font-size:3rem;opacity:0.3;"></i><p>Aucune commande trouvée</p></div>';
-            updateStats([]);
-            return;
-          }
-          
-          allOrders = [];
-          querySnapshot.forEach(doc => { 
-            const o = doc.data(); 
-            o.id = doc.id; 
-            if (!o.createdAt && o.date) {
-                o.createdAt = o.date;
-            }
-            allOrders.push(o); 
+          const idToken = await auth.currentUser.getIdToken();
+          const response = await fetch(BACKEND_URL + '/api/user/standard-order-history', {
+            method: 'GET',
+            cache: 'no-store',
+            headers: { 'Authorization': 'Bearer ' + idToken, 'Accept': 'application/json' }
           });
-          
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || result.success !== true) {
+            throw new Error(result.error || 'Impossible de charger vos commandes.');
+          }
+
+          allOrders = Array.isArray(result.orders) ? result.orders : [];
+          if (result.partial) {
+            console.warn('[Historique commandes] Certaines archives n’ont pas répondu ; les commandes accessibles sont affichées.');
+          }
           displayedOrders = [...allOrders];
           sortOrders(currentSort);
           displayOrders();
           updateStats(allOrders);
-
           actualiserStatutsActifsBackground(allOrders);
-          
         } catch (err) {
-          ordersList.innerHTML = `<div style="text-align:center;padding:40px;color:#FF6B6B;"><i class="fas fa-exclamation-triangle"></i><p>Erreur: ${err.message}</p></div>`;
+          const message = String(err.message || 'Erreur de chargement').replace(/[&<>"]/g, '');
+          ordersList.innerHTML = '<div style="text-align:center;padding:40px;color:#FF6B6B;"><i class="fas fa-exclamation-triangle"></i><p>' + message + '</p><button type="button" class="btn" id="retryOrdersBtn" style="margin-top:12px;">Réessayer</button></div>';
+          const retry = document.getElementById('retryOrdersBtn');
+          if (retry) retry.addEventListener('click', fetchOrders);
+          updateStats([]);
         }
       }
-
       if (refreshBtn) refreshBtn.addEventListener('click', fetchOrders);
 
       // CORRECTION : Fermeture correcte de la fonction de notification
