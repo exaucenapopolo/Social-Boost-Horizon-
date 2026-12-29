@@ -5093,13 +5093,617 @@ adminRouter.get('/services', async (req, res) => {
   }
 });
 
+
+const GIFT_BUDGET_COLLECTION = 'giftBudgetPeriods';
+const GIFT_BUDGET_SETTINGS_REF = () => db.collection('platformSettings').doc('giftBudget');
+const GIFT_OPERATION_COLLECTION = 'giftOperations';
+const GIFT_EXECUTION_LOCK_STATES = new Set(['reserved','submitting','submitted','unknown']);
+
+function getGiftBudgetPeriods(now = new Date()) {
+  const local = new Date(now.getTime() + 60 * 60 * 1000);
+  const year = local.getUTCFullYear();
+  const month = String(local.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(local.getUTCDate()).padStart(2, '0');
+  const dayKey = year + '-' + month + '-' + day;
+  const weekKey = getUtcIsoWeekKey(local);
+  const monthKey = year + '-' + month;
+  const yearKey = String(year);
+  return [
+    { type: 'day', key: dayKey, id: 'day_' + dayKey, capKey: 'maxDailyXAF' },
+    { type: 'week', key: weekKey, id: 'week_' + weekKey, capKey: 'maxWeeklyXAF' },
+    { type: 'month', key: monthKey, id: 'month_' + monthKey, capKey: 'maxMonthlyXAF' },
+    { type: 'year', key: yearKey, id: 'year_' + yearKey, capKey: 'maxYearlyXAF' },
+    { type: 'lifetime', key: 'all', id: 'lifetime', capKey: null },
+  ];
+}
+
+async function readGiftBudgetTransactionContext(transaction, periods) {
+  const configRef = GIFT_BUDGET_SETTINGS_REF();
+  const periodRefs = periods.map(period => db.collection(GIFT_BUDGET_COLLECTION).doc(period.id));
+  const [configSnap, ...periodSnaps] = await Promise.all([
+    transaction.get(configRef),
+    ...periodRefs.map(ref => transaction.get(ref)),
+  ]);
+  return {
+    config: configSnap.exists ? configSnap.data() || {} : null,
+    periods: periods.map((period, index) => ({
+      ...period,
+      ref: periodRefs[index],
+      data: periodSnaps[index].exists ? periodSnaps[index].data() || {} : {},
+    })),
+  };
+}
+
+function calculateGiftBudgetReservation(context, costXAF, awardType) {
+  const cost = Math.ceil(Number(costXAF));
+  if (!Number.isSafeInteger(cost) || cost <= 0) {
+    const error = new Error('Le coût estimé du cadeau est invalide.');
+    error.statusCode = 400;
+    throw error;
+  }
+  const config = context.config || {};
+  if (config.enabled !== true) {
+    const error = new Error('Le budget des cadeaux n’est pas activé. Configurez les plafonds journalier, hebdomadaire, mensuel et annuel avant tout envoi automatique.');
+    error.statusCode = 409;
+    error.code = 'GIFT_BUDGET_NOT_CONFIGURED';
+    throw error;
+  }
+  for (const period of context.periods) {
+    if (!period.capKey) continue;
+    const cap = Number(config[period.capKey] || 0);
+    if (!Number.isSafeInteger(cap) || cap <= 0) {
+      const error = new Error('Un plafond budgétaire obligatoire est manquant : ' + period.capKey + '.');
+      error.statusCode = 409;
+      error.code = 'GIFT_BUDGET_NOT_CONFIGURED';
+      throw error;
+    }
+    const current = Number(period.data.spentXAF || 0);
+    if (current + cost > cap) {
+      const error = new Error('Plafond cadeaux dépassé (' + period.type + ') : ' +
+        current.toLocaleString('fr-FR') + ' + ' + cost.toLocaleString('fr-FR') +
+        ' FCFA, maximum ' + cap.toLocaleString('fr-FR') + ' FCFA.');
+      error.statusCode = 409;
+      error.code = 'GIFT_BUDGET_EXCEEDED';
+      throw error;
+    }
+  }
+  return context.periods.map(period => ({
+    ref: period.ref,
+    type: period.type,
+    key: period.key,
+    id: period.id,
+    spentXAF: Number(period.data.spentXAF || 0) + cost,
+    giftCount: Number(period.data.giftCount || 0) + 1,
+    providerOrderCount: Number(period.data.providerOrderCount || 0) + (awardType === 'provider_order' ? 1 : 0),
+    balanceCreditCount: Number(period.data.balanceCreditCount || 0) + (awardType === 'balance_credit' ? 1 : 0),
+    walletCreditsXAF: Number(period.data.walletCreditsXAF || 0) + (awardType === 'balance_credit' ? cost : 0),
+    providerCostsXAF: Number(period.data.providerCostsXAF || 0) + (awardType === 'provider_order' ? cost : 0),
+  }));
+}
+
+function writeGiftBudgetReservation(transaction, updates) {
+  const now = admin.firestore.FieldValue.serverTimestamp();
+  updates.forEach(item => transaction.set(item.ref, {
+    type: item.type,
+    periodKey: item.key,
+    spentXAF: item.spentXAF,
+    giftCount: item.giftCount,
+    providerOrderCount: item.providerOrderCount,
+    balanceCreditCount: item.balanceCreditCount,
+    walletCreditsXAF: item.walletCreditsXAF,
+    providerCostsXAF: item.providerCostsXAF,
+    updatedAt: now,
+  }, { merge: true }));
+}
+
+function giftBudgetSummaryFromPeriods(periods) {
+  const result = {};
+  periods.forEach(period => {
+    result[period.type] = {
+      key: period.key,
+      spentXAF: Number(period.data.spentXAF || 0),
+      giftCount: Number(period.data.giftCount || 0),
+      providerOrderCount: Number(period.data.providerOrderCount || 0),
+      balanceCreditCount: Number(period.data.balanceCreditCount || 0),
+      walletCreditsXAF: Number(period.data.walletCreditsXAF || 0),
+      providerCostsXAF: Number(period.data.providerCostsXAF || 0),
+    };
+  });
+  return result;
+}
+
+async function getGiftBudgetSnapshot(now = new Date()) {
+  const periods = getGiftBudgetPeriods(now);
+  const configRef = GIFT_BUDGET_SETTINGS_REF();
+  const periodRefs = periods.map(period => db.collection(GIFT_BUDGET_COLLECTION).doc(period.id));
+  const [configSnap, ...periodSnaps] = await Promise.all([
+    configRef.get(),
+    ...periodRefs.map(ref => ref.get()),
+  ]);
+  const rows = periods.map((period, index) => ({
+    ...period,
+    data: periodSnaps[index].exists ? periodSnaps[index].data() || {} : {},
+  }));
+  return {
+    config: configSnap.exists ? configSnap.data() || {} : {
+      enabled: false, maxDailyXAF: 0, maxWeeklyXAF: 0, maxMonthlyXAF: 0, maxYearlyXAF: 0,
+    },
+    periods: giftBudgetSummaryFromPeriods(rows),
+  };
+}
+
+async function resolveGiftUserRef(gift) {
+  const userId = String(gift.userId || '').trim();
+  const email = String(gift.email || '').trim();
+  if (userId) return db.collection('users').doc(userId);
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    const error = new Error('Adresse e-mail ou identifiant de compte manquant.');
+    error.statusCode = 400;
+    throw error;
+  }
+  const matches = await db.collection('users').where('email', '==', email).limit(2).get();
+  if (matches.size !== 1) {
+    const error = new Error(matches.empty
+      ? 'Aucun compte utilisateur ne correspond à cette adresse e-mail.'
+      : 'Plusieurs comptes utilisent cette adresse e-mail. Vérification manuelle nécessaire.');
+    error.statusCode = 409;
+    throw error;
+  }
+  return matches.docs[0].ref;
+}
+
+function normalizeGiftPlatform(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
+function calculateGiftProviderCostXAF(service, quantity) {
+  const rate = Number(service && service.rate);
+  if (!Number.isFinite(rate) || rate <= 0) throw new Error('Tarif fournisseur invalide pour ce service.');
+  const mode = normalizePricingMode(service.type || 'per_1000');
+  if (mode === 'package') throw new Error('Les services forfaitaires ne conviennent pas à la quantité exacte de ce cadeau.');
+  const q = Math.floor(Number(quantity));
+  if (!Number.isSafeInteger(q) || q <= 0) throw new Error('Quantité cadeau invalide.');
+  const raw = rate * EXO_USD_TO_XAF * (mode === 'per_unit' ? q : q / 1000);
+  if (!Number.isFinite(raw) || raw <= 0) throw new Error('Coût fournisseur estimé nul ou invalide.');
+  return Math.max(1, Math.ceil(raw));
+}
+
+async function releaseGiftBudgetReservation(operationRef, giftRef, reason) {
+  const operationDoc = await operationRef.get();
+  if (!operationDoc.exists) return;
+  const operation = operationDoc.data() || {};
+  if (operation.budgetReserved !== true) return;
+  const periodIds = Array.isArray(operation.budgetPeriodIds) ? operation.budgetPeriodIds : [];
+  const refs = periodIds.map(id => db.collection(GIFT_BUDGET_COLLECTION).doc(String(id)));
+  const cost = Math.max(0, Math.ceil(Number(operation.costXAF || 0)));
+  await db.runTransaction(async transaction => {
+    const [freshOperation, freshGift, ...periodDocs] = await Promise.all([
+      transaction.get(operationRef), transaction.get(giftRef), ...refs.map(ref => transaction.get(ref)),
+    ]);
+    if (!freshOperation.exists || freshOperation.data()?.budgetReserved !== true) return;
+    const currentOperation = freshOperation.data() || {};
+    const currentCost = Math.max(0, Math.ceil(Number(currentOperation.costXAF || cost)));
+    refs.forEach((ref, index) => {
+      const data = periodDocs[index].exists ? periodDocs[index].data() || {} : {};
+      transaction.set(ref, {
+        spentXAF: Math.max(0, Number(data.spentXAF || 0) - currentCost),
+        giftCount: Math.max(0, Number(data.giftCount || 0) - 1),
+        providerOrderCount: Math.max(0, Number(data.providerOrderCount || 0) - 1),
+        balanceCreditCount: Number(data.balanceCreditCount || 0),
+        walletCreditsXAF: Number(data.walletCreditsXAF || 0),
+        providerCostsXAF: Math.max(0, Number(data.providerCostsXAF || 0) - currentCost),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+    });
+    transaction.update(operationRef, {
+      status: 'failed', budgetReserved: false, failureReason: String(reason || 'Paiement fournisseur refusé').slice(0, 500),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    if (freshGift.exists) transaction.update(giftRef, {
+      status: 'pending', executionStatus: 'failed', executionError: String(reason || 'Échec fournisseur').slice(0, 500),
+      executionFinishedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  });
+}
+
+
+adminRouter.get('/gifts/budget', async (req, res) => {
+  try {
+    const snapshot = await getGiftBudgetSnapshot();
+    return res.json({ success: true, ...snapshot });
+  } catch (error) {
+    console.error('[Gifts] Lecture budget:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger le budget des cadeaux.' });
+  }
+});
+
+adminRouter.put('/gifts/budget', async (req, res) => {
+  try {
+    const fields = ['maxDailyXAF','maxWeeklyXAF','maxMonthlyXAF','maxYearlyXAF'];
+    const limits = {};
+    for (const field of fields) {
+      const value = Number(req.body?.[field]);
+      if (!Number.isSafeInteger(value) || value <= 0 || value > 1000000000) {
+        return res.status(400).json({ success: false, error: 'Chaque plafond doit être un montant entier positif inférieur ou égal à 1 000 000 000 FCFA.' });
+      }
+      limits[field] = value;
+    }
+    const enabled = req.body?.enabled !== false;
+    await GIFT_BUDGET_SETTINGS_REF().set({
+      enabled, ...limits,
+      currency: 'XAF',
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedBy: req.adminActor?.uid || 'admin-console',
+    }, { merge: true });
+    const snapshot = await getGiftBudgetSnapshot();
+    return res.json({ success: true, ...snapshot });
+  } catch (error) {
+    console.error('[Gifts] Enregistrement budget:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible d’enregistrer les plafonds des cadeaux.' });
+  }
+});
+
+adminRouter.get('/gifts/metrics', async (req, res) => {
+  try {
+    const snapshot = await getGiftBudgetSnapshot();
+    return res.json({
+      success: true, currency: 'XAF',
+      today: snapshot.periods.day,
+      week: snapshot.periods.week,
+      month: snapshot.periods.month,
+      year: snapshot.periods.year,
+      lifetime: snapshot.periods.lifetime,
+      note: 'Les dépenses sont enregistrées dans giftOperations et giftBudgetPeriods, séparément des ventes, commandes et finances commerciales.',
+    });
+  } catch (error) {
+    console.error('[Gifts] Statistiques:', error.message);
+    return res.status(500).json({ success: false, error: 'Impossible de charger les statistiques des cadeaux.' });
+  }
+});
+
+let giftExoCatalogCache = null;
+let giftExoCatalogExpiresAt = 0;
+let giftExoCatalogInFlight = null;
+
+async function getGiftExoCatalog(force = false) {
+  if (!force && giftExoCatalogCache && Date.now() < giftExoCatalogExpiresAt) return giftExoCatalogCache;
+  if (!giftExoCatalogInFlight) {
+    giftExoCatalogInFlight = callExo({ action: 'services' }).then(raw => {
+      if (!Array.isArray(raw)) throw new Error('Catalogue standard EXO invalide ou vide.');
+      const services = raw.map(row => ({
+        id: String(row.service || row.id || '').trim(),
+        name: String(row.name || row.service_name || '').trim(),
+        category: String(row.category || '').trim(),
+        type: String(row.type || '').trim(),
+        rate: Number(row.rate || 0),
+        min: Math.max(1, Number.parseInt(row.min, 10) || 1),
+        max: Math.max(1, Number.parseInt(row.max, 10) || 1000000),
+      })).filter(row => row.id && row.name && Number.isFinite(row.rate) && row.rate > 0);
+      giftExoCatalogCache = services;
+      giftExoCatalogExpiresAt = Date.now() + 5 * 60 * 1000;
+      return services;
+    }).finally(() => { giftExoCatalogInFlight = null; });
+  }
+  return giftExoCatalogInFlight;
+}
+
+adminRouter.get('/gifts/catalog', async (req, res) => {
+  try {
+    const services = await getGiftExoCatalog(String(req.query.refresh || '') === '1');
+    return res.json({ success: true, provider: 'EXO', services });
+  } catch (error) {
+    console.error('[Gifts] Catalogue standard:', error.message);
+    return res.status(503).json({ success: false, error: 'Le catalogue de commande standard est indisponible : ' + String(error.message || '').slice(0, 180) });
+  }
+});
+
+adminRouter.post('/gifts/:id/execute', async (req, res) => {
+  const giftId = String(req.params.id || '').trim();
+  const actionType = String(req.body?.actionType || '').trim();
+  if (!giftId || !['balance_credit','provider_order','manual_approval'].includes(actionType)) {
+    return res.status(400).json({ success: false, error: 'Action cadeau invalide.' });
+  }
+  const giftRef = db.collection('welcomeGiftClaims').doc(giftId);
+  try {
+    const giftDoc = await giftRef.get();
+    if (!giftDoc.exists) return res.status(404).json({ success: false, error: 'Demande de cadeau introuvable.' });
+    const gift = giftDoc.data() || {};
+    if (gift.status === 'delivered' || gift.executionStatus === 'completed') {
+      return res.status(409).json({ success: false, error: 'Ce cadeau a déjà été livré ou crédité.' });
+    }
+    if (gift.status === 'rejected') return res.status(409).json({ success: false, error: 'Cette demande a été rejetée.' });
+
+    if (actionType === 'manual_approval') {
+      await db.runTransaction(async transaction => {
+        const fresh = await transaction.get(giftRef);
+        if (!fresh.exists) throw Object.assign(new Error('Demande introuvable.'), { statusCode: 404 });
+        const data = fresh.data() || {};
+        if (data.status === 'delivered' || data.status === 'rejected' || data.executionStatus === 'completed' ||
+            GIFT_EXECUTION_LOCK_STATES.has(String(data.executionStatus || ''))) {
+          throw Object.assign(new Error('Cette demande a déjà commencé son traitement. Actualisez la liste.'), { statusCode: 409 });
+        }
+        transaction.update(giftRef, {
+          status: 'pending', approvalStatus: 'approved', executionStatus: 'manual_pending',
+          fulfillmentMode: 'manual', approvedAt: admin.firestore.FieldValue.serverTimestamp(),
+          approvedBy: req.adminActor?.uid || 'admin-console', updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          adminNote: String(req.body?.note || 'Validé pour traitement manuel.').slice(0, 500),
+        });
+      });
+      clearGiftsCache();
+      return res.json({ success: true, status: 'pending', executionStatus: 'manual_pending', message: 'Cadeau validé pour traitement manuel.' });
+    }
+
+    const periods = getGiftBudgetPeriods(new Date());
+    const configRef = GIFT_BUDGET_SETTINGS_REF();
+    const operationRef = db.collection(GIFT_OPERATION_COLLECTION).doc();
+    let amountXAF = 0;
+    let service = null;
+    let quantity = 0;
+    let userRef = null;
+    const executionLink = String(gift.link || '').trim();
+    const targetEmail = String(gift.email || '').trim();
+
+    if (actionType === 'balance_credit') {
+      if (gift.giftType !== 'money') return res.status(400).json({ success: false, error: 'Le crédit automatique concerne uniquement les cadeaux en FCFA.' });
+      amountXAF = 25;
+      try { userRef = await resolveGiftUserRef(gift); }
+      catch (error) { return res.status(error.statusCode || 400).json({ success: false, error: error.message }); }
+    } else {
+      const expectedQuantity = gift.giftType === 'likes' ? 25 : gift.giftType === 'tiktok' ? 1000 : 0;
+      if (!expectedQuantity) return res.status(400).json({ success: false, error: 'Type de cadeau non compatible avec une commande standard.' });
+      quantity = expectedQuantity;
+      if (!executionLink || !/^https?:\/\//i.test(executionLink)) {
+        return res.status(400).json({ success: false, error: 'Le lien du compte ou de la publication est invalide.' });
+      }
+      const serviceId = String(req.body?.serviceId || '').trim();
+      if (!serviceId) return res.status(400).json({ success: false, error: 'Choisissez un service standard avant de confirmer.' });
+      const services = await getGiftExoCatalog(false);
+      service = services.find(row => row.id === serviceId);
+      if (!service) return res.status(400).json({ success: false, error: 'Le service sélectionné n’est plus disponible dans le catalogue standard.' });
+      const serviceText = normalizeGiftPlatform(service.name + ' ' + service.category);
+      const expectedPlatform = normalizeGiftPlatform(gift.giftType === 'tiktok' ? 'TikTok' : gift.platform || '');
+      const platformAliases = expectedPlatform.includes('facebook') ? ['facebook','fb']
+        : expectedPlatform.includes('instagram') ? ['instagram','ig']
+        : expectedPlatform.includes('tiktok') ? ['tiktok']
+        : expectedPlatform.includes('youtube') ? ['youtube']
+        : expectedPlatform.includes('telegram') ? ['telegram']
+        : expectedPlatform.includes('twitter') ? ['twitter',' x ']
+        : expectedPlatform ? [expectedPlatform] : [];
+      if (!platformAliases.length || !platformAliases.some(alias => serviceText.includes(alias))) {
+        return res.status(400).json({ success: false, error: 'Le service ne correspond pas à la plateforme du cadeau (' + String(gift.platform || 'TikTok') + ').' });
+      }
+      const expectedKind = gift.giftType === 'likes' ? /\blikes?\b|\bj'aime\b/i : /\bviews?\b|\bvues?\b/i;
+      if (!expectedKind.test(service.name + ' ' + service.category)) {
+        return res.status(400).json({ success: false, error: gift.giftType === 'likes'
+          ? 'Le service choisi ne correspond pas à un service de likes.'
+          : 'Le service choisi ne correspond pas à un service de vues.' });
+      }
+      if (quantity < service.min || quantity > service.max) {
+        return res.status(400).json({ success: false, error: 'Ce service n’accepte pas la quantité exacte du cadeau (' + quantity + '). Choisissez un service dont le minimum et le maximum autorisent cette quantité.' });
+      }
+      amountXAF = calculateGiftProviderCostXAF(service, quantity);
+    }
+
+    const executeNow = admin.firestore.FieldValue.serverTimestamp();
+    await db.runTransaction(async transaction => {
+      const reads = [transaction.get(giftRef), transaction.get(configRef), transaction.get(operationRef)];
+      if (userRef) reads.push(transaction.get(userRef));
+      const [readRows, budgetContext] = await Promise.all([
+        Promise.all(reads),
+        readGiftBudgetTransactionContext(transaction, periods),
+      ]);
+      const freshGift = readRows[0];
+      const freshUser = userRef ? readRows[3] : null;
+      if (!freshGift.exists) throw Object.assign(new Error('Demande de cadeau introuvable.'), { statusCode: 404 });
+      const current = freshGift.data() || {};
+      if (current.status === 'delivered' || current.status === 'rejected' || current.executionStatus === 'completed' ||
+          GIFT_EXECUTION_LOCK_STATES.has(String(current.executionStatus || ''))) {
+        throw Object.assign(new Error('Ce cadeau est déjà en cours ou a déjà été exécuté. Aucun deuxième envoi ne sera lancé.'), { statusCode: 409 });
+      }
+      if (actionType === 'balance_credit') {
+        if (!freshUser || !freshUser.exists) throw Object.assign(new Error('Compte utilisateur introuvable.'), { statusCode: 404 });
+        const user = freshUser.data() || {};
+        if (targetEmail && String(user.email || '').trim().toLowerCase() !== targetEmail.toLowerCase()) {
+          throw Object.assign(new Error('L’adresse e-mail du cadeau ne correspond pas au compte trouvé. Vérification manuelle nécessaire.'), { statusCode: 409 });
+        }
+        const currentBalance = Number(user.balance || 0);
+        const newBalance = currentBalance + amountXAF;
+        if (!Number.isSafeInteger(newBalance) || newBalance < 0) throw Object.assign(new Error('Solde utilisateur invalide.'), { statusCode: 409 });
+        const updates = calculateGiftBudgetReservation(budgetContext, amountXAF, 'balance_credit');
+        writeGiftBudgetReservation(transaction, updates);
+        transaction.update(userRef, {
+          balance: newBalance,
+          lastGiftCreditAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        transaction.update(giftRef, {
+          status: 'delivered', approvalStatus: 'approved', executionStatus: 'completed',
+          fulfillmentMode: 'automatic_balance_credit', creditedAmountXAF: amountXAF,
+          userBalanceBeforeGift: currentBalance, userBalanceAfterGift: newBalance,
+          executionFinishedAt: admin.firestore.FieldValue.serverTimestamp(),
+          approvedAt: current.approvedAt || admin.firestore.FieldValue.serverTimestamp(),
+          approvedBy: req.adminActor?.uid || 'admin-console',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          adminNote: 'Crédit automatique de 25 FCFA effectué sur le compte client.',
+        });
+        transaction.create(operationRef, {
+          giftId, userId: userRef.id, customerEmail: targetEmail || user.email || null,
+          giftType: current.giftType, awardType: 'balance_credit', status: 'completed',
+          costXAF: amountXAF, cashCreditXAF: amountXAF, providerCostXAF: 0,
+          budgetReserved: true, budgetPeriodIds: updates.map(item => item.id),
+          createdAt: executeNow, updatedAt: executeNow,
+          createdBy: req.adminActor?.uid || 'admin-console',
+        });
+        return;
+      }
+      const updates = calculateGiftBudgetReservation(budgetContext, amountXAF, 'provider_order');
+      writeGiftBudgetReservation(transaction, updates);
+      transaction.update(giftRef, {
+        status: 'processing', approvalStatus: 'approved', executionStatus: 'reserved',
+        fulfillmentMode: 'automatic_standard_order', executionOperationId: operationRef.id,
+        selectedServiceId: service.id, selectedServiceName: service.name,
+        providerOrderId: admin.firestore.FieldValue.delete(),
+        providerStatus: admin.firestore.FieldValue.delete(),
+        providerResponse: admin.firestore.FieldValue.delete(),
+        quantity, giftCostXAF: amountXAF,
+        approvedAt: current.approvedAt || admin.firestore.FieldValue.serverTimestamp(),
+        approvedBy: req.adminActor?.uid || 'admin-console',
+        executionStartedAt: admin.firestore.FieldValue.serverTimestamp(),
+        executionError: admin.firestore.FieldValue.delete(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      transaction.create(operationRef, {
+        giftId, userId: current.userId || null, customerEmail: current.email || null,
+        giftType: current.giftType, platform: current.platform || null,
+        awardType: 'provider_order', status: 'reserved', costXAF: amountXAF,
+        cashCreditXAF: 0, providerCostXAF: amountXAF, budgetReserved: true,
+        budgetPeriodIds: updates.map(item => item.id),
+        provider: 'EXO', serviceId: service.id, serviceName: service.name,
+        quantity, link: executionLink, createdAt: executeNow, updatedAt: executeNow,
+        createdBy: req.adminActor?.uid || 'admin-console',
+      });
+    });
+
+    if (actionType === 'balance_credit') {
+      clearGiftsCache();
+      return res.json({
+        success: true, status: 'delivered', executionStatus: 'completed',
+        creditedAmountXAF: amountXAF, customerEmail: targetEmail,
+        message: '25 FCFA ont été ajoutés au solde du compte client. Le montant est enregistré dans les dépenses cadeaux, hors chiffre d’affaires.',
+      });
+    }
+
+    let providerResult;
+    try {
+      providerResult = await callExo({
+        action: 'add', service: service.id, link: executionLink, quantity: String(quantity),
+      });
+    } catch (error) {
+      const reason = String(error.message || 'Délai réseau inconnu').slice(0, 500);
+      await db.runTransaction(async transaction => {
+        const [freshGift, freshOperation] = await Promise.all([transaction.get(giftRef), transaction.get(operationRef)]);
+        if (freshGift.exists) transaction.update(giftRef, {
+          status: 'processing', executionStatus: 'unknown', executionError: reason,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        if (freshOperation.exists) transaction.update(operationRef, {
+          status: 'unknown', error: reason, updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      });
+      clearGiftsCache();
+      return res.status(202).json({
+        success: false, uncertain: true, status: 'processing', executionStatus: 'unknown',
+        error: 'Le fournisseur n’a pas répondu clairement. Pour éviter un double envoi, aucun nouvel essai automatique ne sera lancé. Vérifiez le statut fournisseur avant de réessayer.',
+      });
+    }
+
+    const providerError = providerResult && (providerResult.error || providerResult.message && !providerResult.order && !providerResult.id);
+    const providerOrderId = String(providerResult?.order || providerResult?.order_id || providerResult?.id || '').trim();
+    if (providerError) {
+      const reason = String(providerResult?.error?.message || providerResult?.error || providerResult?.message || 'Le fournisseur a refusé la commande.').slice(0, 500);
+      await releaseGiftBudgetReservation(operationRef, giftRef, reason);
+      clearGiftsCache();
+      return res.status(502).json({ success: false, error: reason });
+    }
+    if (!providerOrderId) {
+      const reason = 'Le fournisseur a répondu sans référence de commande. Le résultat est incertain : vérification manuelle nécessaire.';
+      await db.runTransaction(async transaction => {
+        const [freshGift, freshOperation] = await Promise.all([transaction.get(giftRef), transaction.get(operationRef)]);
+        if (freshGift.exists) transaction.update(giftRef, {
+          status: 'processing', executionStatus: 'unknown', executionError: reason,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        if (freshOperation.exists) transaction.update(operationRef, {
+          status: 'unknown', error: reason, updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      });
+      clearGiftsCache();
+      return res.status(202).json({ success: false, uncertain: true, error: reason });
+    }
+
+    await db.runTransaction(async transaction => {
+      const [freshGift, freshOperation] = await Promise.all([transaction.get(giftRef), transaction.get(operationRef)]);
+      if (!freshGift.exists || !freshOperation.exists) throw new Error('La réservation de cadeau a disparu après acceptation fournisseur.');
+      transaction.update(giftRef, {
+        status: 'processing', executionStatus: 'submitted',
+        provider: 'EXO', providerOrderId, providerResponse: JSON.stringify(providerResult).slice(0, 1500),
+        submittedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      transaction.update(operationRef, {
+        status: 'submitted', providerOrderId,
+        providerResponse: JSON.stringify(providerResult).slice(0, 1500),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    });
+    clearGiftsCache();
+    return res.json({
+      success: true, status: 'processing', executionStatus: 'submitted', providerOrderId,
+      costXAF: amountXAF, quantity, serviceName: service.name,
+      message: 'Commande cadeau envoyée au fournisseur standard. Elle est suivie séparément des commandes commerciales.',
+    });
+  } catch (error) {
+    console.error('[Gifts] Exécution automatique:', error.stack || error.message);
+    return res.status(error.statusCode || 500).json({
+      success: false, code: error.code || 'GIFT_EXECUTION_FAILED',
+      error: String(error.message || 'Impossible de traiter ce cadeau.').slice(0, 600),
+    });
+  }
+});
+
+adminRouter.post('/gifts/:id/check-status', async (req, res) => {
+  const giftId = String(req.params.id || '').trim();
+  try {
+    const giftRef = db.collection('welcomeGiftClaims').doc(giftId);
+    const giftSnap = await giftRef.get();
+    if (!giftSnap.exists) return res.status(404).json({ success: false, error: 'Cadeau introuvable.' });
+    const gift = giftSnap.data() || {};
+    const providerOrderId = String(gift.providerOrderId || '').trim();
+    const operationId = String(gift.executionOperationId || '').trim();
+    if (!providerOrderId || !operationId) {
+      return res.status(409).json({ success: false, error: 'Aucune référence fournisseur vérifiable. Pour une demande au statut incertain, vérifiez-la manuellement auprès du fournisseur avant toute nouvelle action.' });
+    }
+    const result = await callExo({ action: 'status', order: providerOrderId });
+    if (!result || result.error) return res.status(502).json({ success: false, error: result?.error?.message || result?.error || 'Statut fournisseur indisponible.' });
+    const rawStatus = String(result.status || '').trim().toLowerCase();
+    const completed = ['completed','complete','success','successful','done','delivered'].includes(rawStatus);
+    const failed = ['canceled','cancelled','failed','rejected','error'].includes(rawStatus);
+    const nextStatus = completed ? 'delivered' : failed ? 'failed' : 'processing';
+    const opRef = db.collection(GIFT_OPERATION_COLLECTION).doc(operationId);
+    await db.runTransaction(async transaction => {
+      const [freshGift, freshOperation] = await Promise.all([transaction.get(giftRef), transaction.get(opRef)]);
+      if (!freshGift.exists || !freshOperation.exists) throw new Error('Suivi cadeau introuvable.');
+      transaction.update(giftRef, {
+        status: nextStatus,
+        executionStatus: completed ? 'completed' : failed ? 'provider_failed' : 'submitted',
+        providerStatus: result.status || rawStatus || 'unknown',
+        providerRemains: result.remains == null ? null : Number(result.remains),
+        providerStartCount: result.start_count == null ? null : Number(result.start_count),
+        ...(completed || failed ? { executionFinishedAt: admin.firestore.FieldValue.serverTimestamp() } : {}),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      transaction.update(opRef, {
+        status: completed ? 'completed' : failed ? 'provider_failed' : 'submitted',
+        providerStatus: result.status || rawStatus || 'unknown',
+        providerRemains: result.remains == null ? null : Number(result.remains),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    });
+    clearGiftsCache();
+    return res.json({ success: true, status: nextStatus, providerStatus: result.status || rawStatus, remains: result.remains ?? null });
+  } catch (error) {
+    console.error('[Gifts] Vérification statut:', error.message);
+    return res.status(502).json({ success: false, error: error.message || 'Impossible de vérifier le cadeau.' });
+  }
+});
+
 adminRouter.get('/gifts', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
 
     const status = (req.query.status || 'pending').toLowerCase();
     const limit  = Math.min(Math.max(parseInt(req.query.limit) || 50, 10), 100);
-    const validStatuses = ['pending', 'delivered', 'rejected', 'all'];
+    const validStatuses = ['pending', 'processing', 'delivered', 'rejected', 'failed', 'all'];
     const useStatus = validStatuses.includes(status) ? status : 'pending';
 
     const cacheKey = `${useStatus}:${limit}`;
@@ -5127,6 +5731,17 @@ adminRouter.get('/gifts', async (req, res) => {
         whatsapp: data.whatsapp || null,
         status: data.status || 'pending',
         adminNote: data.adminNote || null,
+        approvalStatus: data.approvalStatus || null,
+        executionStatus: data.executionStatus || null,
+        fulfillmentMode: data.fulfillmentMode || null,
+        executionError: data.executionError || null,
+        selectedServiceId: data.selectedServiceId || null,
+        selectedServiceName: data.selectedServiceName || null,
+        providerOrderId: data.providerOrderId || null,
+        providerStatus: data.providerStatus || null,
+        giftCostXAF: Number(data.giftCostXAF || data.creditedAmountXAF || 0),
+        creditedAmountXAF: Number(data.creditedAmountXAF || 0),
+        quantity: Number(data.quantity || 0),
         createdAt: data[giftsDateField] || data.createdAt || null,
       };
     });
@@ -5145,33 +5760,56 @@ adminRouter.post('/gifts/:id/status', async (req, res) => {
   try {
     const { id } = req.params;
     const { status, note } = req.body || {};
-
     if (!['pending', 'delivered', 'rejected'].includes(status)) {
       return res.status(400).json({ success: false, error: 'Statut invalide. Attendu : pending, delivered ou rejected.' });
     }
-
     const ref = db.collection('welcomeGiftClaims').doc(id);
-    const doc = await ref.get();
-    if (!doc.exists) {
-      return res.status(404).json({ success: false, error: 'Demande de cadeau introuvable.' });
-    }
-
-    const update = {
-      status,
-      adminNote: note || null,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedBy: 'admin',
-    };
-    if (status === 'delivered') update.deliveredAt = admin.firestore.FieldValue.serverTimestamp();
-
-    await ref.update(update);
-
+    await db.runTransaction(async transaction => {
+      const doc = await transaction.get(ref);
+      if (!doc.exists) throw Object.assign(new Error('Demande de cadeau introuvable.'), { statusCode: 404 });
+      const current = doc.data() || {};
+      const executionStatus = String(current.executionStatus || '');
+      const executionLocked = GIFT_EXECUTION_LOCK_STATES.has(executionStatus);
+      if (executionLocked && ['pending','delivered','rejected'].includes(status)) {
+        throw Object.assign(new Error('Une exécution automatique est déjà lancée ou son résultat est incertain. Vérifiez le fournisseur avant de modifier manuellement ce cadeau.'), { statusCode: 409 });
+      }
+      if (executionStatus === 'provider_failed' && status === 'delivered') {
+        throw Object.assign(new Error('Le fournisseur a confirmé un échec. Relancez la demande après vérification, ou rejetez-la ; ne la marquez pas comme livrée.'), { statusCode: 409 });
+      }
+      if (executionStatus === 'completed' && status !== 'delivered') {
+        throw Object.assign(new Error('Ce cadeau a déjà été livré ou crédité. Il ne peut pas être réouvert ni rejeté.'), { statusCode: 409 });
+      }
+      const update = {
+        status,
+        adminNote: note || null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedBy: req.adminActor?.uid || 'admin',
+      };
+      if (status === 'delivered') {
+        update.deliveredAt = admin.firestore.FieldValue.serverTimestamp();
+        if (executionStatus === 'manual_pending') {
+          update.executionStatus = 'completed';
+          update.executionFinishedAt = admin.firestore.FieldValue.serverTimestamp();
+          update.fulfillmentMode = 'manual';
+        }
+      } else if (status === 'pending' && executionStatus === 'provider_failed') {
+        update.executionStatus = admin.firestore.FieldValue.delete();
+        update.executionOperationId = admin.firestore.FieldValue.delete();
+        update.providerOrderId = admin.firestore.FieldValue.delete();
+        update.providerStatus = admin.firestore.FieldValue.delete();
+        update.providerResponse = admin.firestore.FieldValue.delete();
+        update.executionError = admin.firestore.FieldValue.delete();
+        update.selectedServiceId = admin.firestore.FieldValue.delete();
+        update.selectedServiceName = admin.firestore.FieldValue.delete();
+        update.quantity = admin.firestore.FieldValue.delete();
+      }
+      transaction.update(ref, update);
+    });
     clearGiftsCache();
-
-    res.json({ success: true });
+    return res.json({ success: true });
   } catch (error) {
     console.error('Erreur /api/admin/gifts/:id/status:', error);
-    res.status(500).json({ success: false, error: error.message });
+    return res.status(error.statusCode || 500).json({ success: false, error: error.message });
   }
 });
 

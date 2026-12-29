@@ -334,6 +334,41 @@ textarea.msg-area:focus{border-color:var(--gold)}
   @media(max-width:850px){.availability-item{grid-template-columns:1fr 1fr}.availability-message{grid-column:1/-1}.availability-item .btn{justify-self:end}}
   @media(max-width:620px){.availability-country-toolbar{grid-template-columns:1fr 1fr}.availability-country-toolbar input[type="search"]{grid-column:1/-1}.availability-country-mode{display:grid;grid-template-columns:1fr}.availability-country-grid{grid-template-columns:repeat(2,minmax(0,1fr));max-height:230px}}
   @media(max-width:520px){.availability-item{grid-template-columns:1fr}.availability-message{grid-column:auto}.availability-item .btn{justify-self:stretch;width:100%}}
+
+  .gift-spend-grid{display:grid;grid-template-columns:repeat(5,minmax(135px,1fr));gap:12px;margin:0 0 18px}
+  .gift-spend-card{min-width:0;background:var(--card,rgba(255,255,255,.035));border:1px solid var(--border);border-radius:12px;padding:14px 15px}
+  .gift-spend-label{font-size:.74rem;color:var(--text-dim);font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+  .gift-spend-value{font-size:1.25rem;font-weight:800;color:var(--text);margin:6px 0 2px;overflow-wrap:anywhere}
+  .gift-spend-sub{font-size:.75rem;color:var(--text-muted)}
+  .gift-spend-card-total{border-color:rgba(232,174,73,.35)}
+  .gift-budget-panel{border:1px solid var(--border);border-radius:14px;padding:18px;margin:0 0 20px;background:var(--bg-soft,rgba(255,255,255,.02))}
+  .gift-budget-heading{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}
+  .gift-budget-heading strong{font-size:.96rem;color:var(--text)}
+  .gift-budget-heading p{font-size:.78rem;color:var(--text-dim);margin:5px 0 0}
+  .gift-budget-state{white-space:nowrap;border-radius:999px;padding:5px 10px;font-size:.72rem;font-weight:700;background:rgba(220,170,65,.13);color:var(--gold)}
+  .gift-budget-state.ready{background:rgba(34,160,100,.12);color:var(--green)}
+  .gift-budget-fields{display:grid;grid-template-columns:repeat(4,minmax(145px,1fr));gap:12px}
+  .gift-budget-fields label{display:flex;flex-direction:column;gap:6px;font-size:.76rem;color:var(--text-muted);font-weight:650}
+  .gift-budget-fields input,.gift-execution-modal select{width:100%;min-width:0;background:var(--input-bg,var(--bg));border:1px solid var(--border);color:var(--text);border-radius:8px;padding:10px 11px;font:inherit}
+  .gift-budget-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:14px}
+  .gift-budget-footer span{font-size:.74rem;color:var(--text-dim);max-width:620px}
+  .gift-execution-modal{max-width:660px}
+  .gift-execution-summary{padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--bg);margin-bottom:16px}
+  .gift-execution-summary strong{display:block;color:var(--text);font-size:.95rem}
+  .gift-execution-summary small{display:block;color:var(--text-dim);margin-top:4px;overflow-wrap:anywhere}
+  .gift-execution-choices{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 16px}
+  .gift-execution-choice{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:10px;padding:13px;cursor:pointer;background:var(--bg)}
+  .gift-execution-choice:has(input:checked){border-color:var(--gold);background:rgba(220,170,65,.07)}
+  .gift-execution-choice input{margin-top:3px;accent-color:var(--gold)}
+  .gift-execution-choice strong{display:block;font-size:.82rem;color:var(--text)}
+  .gift-execution-choice small{display:block;font-size:.72rem;color:var(--text-dim);margin-top:4px;line-height:1.4}
+  .gift-execution-fields{display:grid;grid-template-columns:1fr 160px;gap:12px;margin-bottom:12px}
+  .gift-execution-fields label{display:block;font-size:.76rem;color:var(--text-muted);font-weight:650;margin-bottom:6px}
+  .gift-execution-note{font-size:.76rem;color:var(--text-dim);padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:9px;margin-top:10px}
+  .gift-execution-note.warning{border-color:rgba(220,170,65,.4);color:var(--warning)}
+  .gift-action-meta{display:block;font-size:.7rem;color:var(--text-dim);margin-top:4px;max-width:190px;overflow-wrap:anywhere}
+  @media(max-width:900px){.gift-spend-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.gift-budget-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:600px){.gift-spend-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.gift-budget-heading,.gift-budget-footer{flex-direction:column;align-items:stretch}.gift-execution-choices,.gift-execution-fields{grid-template-columns:1fr}.gift-budget-panel{padding:13px}}
 </style>
   <script src="/navigation-back.js?v=20261229-1" defer></script>
 </head>
@@ -907,19 +942,44 @@ textarea.msg-area:focus{border-color:var(--gold)}
 
     <div id="view-gifts" class="view" style="display:none;">
       <div class="top-bar">
-        <div><div class="page-title">Cadeaux de bienvenue</div><div class="page-subtitle">Traitement manuel des demandes</div></div>
+        <div><div class="page-title">Gestion des cadeaux</div><div class="page-subtitle">Validation contrôlée, crédit du portefeuille ou commande standard automatique</div></div>
         <div class="top-actions">
-          <button class="btn btn-green" onclick="bulkProcessPendingGifts()"><i class="fas fa-bolt"></i> Traiter tous</button>
+          <button class="btn btn-outline" onclick="loadGifts();loadGiftMetrics();"><i class="fas fa-sync-alt"></i> Actualiser</button>
           <button class="btn btn-gold" onclick="exportGiftsPDF()"><i class="fas fa-file-pdf"></i> PDF</button>
         </div>
       </div>
-      <section class="section" style="padding-top:0;">
+      <section class="section gift-management-section" style="padding-top:0;">
+        <div class="gift-spend-grid">
+          <div class="gift-spend-card"><div class="gift-spend-label">Aujourd’hui</div><div class="gift-spend-value" id="giftSpendDay">—</div><div class="gift-spend-sub" id="giftCountDay">0 cadeau</div></div>
+          <div class="gift-spend-card"><div class="gift-spend-label">Cette semaine</div><div class="gift-spend-value" id="giftSpendWeek">—</div><div class="gift-spend-sub" id="giftCountWeek">0 cadeau</div></div>
+          <div class="gift-spend-card"><div class="gift-spend-label">Ce mois</div><div class="gift-spend-value" id="giftSpendMonth">—</div><div class="gift-spend-sub" id="giftCountMonth">0 cadeau</div></div>
+          <div class="gift-spend-card"><div class="gift-spend-label">Cette année</div><div class="gift-spend-value" id="giftSpendYear">—</div><div class="gift-spend-sub" id="giftCountYear">0 cadeau</div></div>
+          <div class="gift-spend-card gift-spend-card-total"><div class="gift-spend-label">Total depuis activation</div><div class="gift-spend-value" id="giftSpendLifetime">—</div><div class="gift-spend-sub" id="giftCountLifetime">0 cadeau</div></div>
+        </div>
+        <div class="gift-budget-panel">
+          <div class="gift-budget-heading">
+            <div><strong><i class="fas fa-shield-halved"></i> Plafonds de dépenses cadeaux</strong><p>Les crédits et les commandes offertes sont comptabilisés ici, jamais comme des ventes ou des revenus.</p></div>
+            <span class="gift-budget-state" id="giftBudgetState">Budget à configurer</span>
+          </div>
+          <div class="gift-budget-fields">
+            <label>Maximum par jour (FCFA)<input id="giftBudgetDaily" type="number" min="1" step="1" placeholder="Ex. 1000"></label>
+            <label>Maximum par semaine (FCFA)<input id="giftBudgetWeekly" type="number" min="1" step="1" placeholder="Ex. 5000"></label>
+            <label>Maximum par mois (FCFA)<input id="giftBudgetMonthly" type="number" min="1" step="1" placeholder="Ex. 20000"></label>
+            <label>Maximum par année (FCFA)<input id="giftBudgetYearly" type="number" min="1" step="1" placeholder="Ex. 100000"></label>
+          </div>
+          <div class="gift-budget-footer">
+            <span id="giftBudgetHint">Les exécutions automatiques restent bloquées tant que les quatre plafonds ne sont pas enregistrés.</span>
+            <button class="btn btn-gold" id="saveGiftBudgetBtn" onclick="saveGiftBudget()"><i class="fas fa-floppy-disk"></i> Enregistrer les plafonds</button>
+          </div>
+        </div>
         <div class="filter-bar">
           <div class="filter-group"><label>Statut</label>
             <select id="giftStatusFilter" onchange="loadGifts()">
-              <option value="pending" selected>En attente</option>
+              <option value="pending" selected>À valider / en attente</option>
               <option value="late">⏰ En retard (+24h)</option>
+              <option value="processing">Commandes en cours</option>
               <option value="delivered">Livrés</option>
+              <option value="failed">À vérifier</option>
               <option value="rejected">Rejetés</option>
               <option value="all">Tous</option>
             </select>
@@ -940,8 +1000,8 @@ textarea.msg-area:focus{border-color:var(--gold)}
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Date</th><th>Utilisateur</th><th>Pays</th><th>Cadeau</th><th>Lien / WhatsApp</th><th>Statut</th><th></th></tr></thead>
-            <tbody id="giftsBody"><tr><td colspan="7" class="loading"><i class="fas fa-circle-notch"></i> Chargement…</td></tr></tbody>
+            <thead><tr><th>Date</th><th>Utilisateur</th><th>Pays</th><th>Cadeau</th><th>Lien / WhatsApp</th><th>Exécution / Coût</th><th>Statut</th><th>Actions</th></tr></thead>
+            <tbody id="giftsBody"><tr><td colspan="8" class="loading"><i class="fas fa-circle-notch"></i> Chargement…</td></tr></tbody>
           </table>
         </div>
         <div class="stats-bar" id="giftStatsBar"></div>
@@ -995,6 +1055,39 @@ textarea.msg-area:focus{border-color:var(--gold)}
       <button class="btn btn-outline" onclick="closeGiftEmailModal()">Annuler</button>
       <button class="btn btn-green" id="sendGiftEmailAndMarkBtn" onclick="sendGiftEmailAndMark()" style="display:none;"><i class="fas fa-check-double"></i> Envoyer + Livré</button>
       <button class="btn btn-gold" id="sendGiftEmailBtn" onclick="sendGiftEmail()"><i class="fas fa-paper-plane"></i> Envoyer</button>
+    </div>
+  </div>
+</div>
+
+<div id="giftExecutionModal" class="modal-overlay" onclick="if(event.target===this)closeGiftExecutionModal()">
+  <div class="modal gift-execution-modal">
+    <div class="modal-header"><h3><i class="fas fa-gift" style="color:var(--gold);"></i> Valider et traiter le cadeau</h3><button class="modal-close" onclick="closeGiftExecutionModal()">&times;</button></div>
+    <div class="modal-body">
+      <div class="gift-execution-summary" id="giftExecutionSummary"></div>
+      <div class="preview-label">Deuxième confirmation — souhaitez-vous lancer le traitement automatiquement ?</div>
+      <div class="gift-execution-choices">
+        <label class="gift-execution-choice">
+          <input type="radio" name="giftExecutionMode" id="giftExecutionAutomatic" value="automatic" checked onchange="onGiftExecutionModeChange()">
+          <span><strong id="giftAutomaticTitle">Oui, traiter automatiquement</strong><small id="giftAutomaticDescription">Le système exécute le cadeau et enregistre son coût dans le budget dédié.</small></span>
+        </label>
+        <label class="gift-execution-choice">
+          <input type="radio" name="giftExecutionMode" id="giftExecutionManual" value="manual" onchange="onGiftExecutionModeChange()">
+          <span><strong>Non, garder le traitement manuel</strong><small>La demande sera validée, mais aucun solde ne sera crédité et aucune commande ne sera envoyée.</small></span>
+        </label>
+      </div>
+      <div id="giftServiceArea" style="display:none;">
+        <div class="gift-execution-fields">
+          <div><label for="giftServiceSelect">Service standard (EXO)</label><select id="giftServiceSelect"><option value="">Chargement du catalogue…</option></select></div>
+          <div><label>Quantité exacte offerte</label><input id="giftExecutionQuantity" type="text" readonly></div>
+        </div>
+        <div class="gift-execution-note" id="giftServiceEstimate">Sélectionnez un service compatible avec la plateforme et la quantité du cadeau.</div>
+        <div class="gift-execution-note">La commande passe par le parcours standard, sans débiter le portefeuille de l’utilisateur et sans l’ajouter aux ventes commerciales.</div>
+      </div>
+      <div class="gift-execution-note warning" id="giftExecutionBudgetWarning">Le budget dédié doit être configuré avant toute exécution automatique.</div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeGiftExecutionModal()">Annuler</button>
+      <button class="btn btn-gold" id="giftExecutionConfirmBtn" onclick="executeGiftAction()"><i class="fas fa-check-double"></i> Confirmer et traiter</button>
     </div>
   </div>
 </div>
@@ -1211,6 +1304,9 @@ let allGifts = [];
 let giftsLoaded = false;
 let currentWaGift = null;
 let currentEmailGift = null;
+let currentExecutionGift = null;
+let giftServiceCatalog = [];
+let giftBudgetSnapshot = null;
 let emailSending = false;
 let giftEmailPreviewEdited = false;
 let bulkCurrentList = [];
@@ -1921,7 +2017,7 @@ function switchView(view){
   }
   else if(view==='services'){if(!servicesLoaded)loadServices();}
   else if(view==='finances'){if(!financialsLoaded)loadFinancials();}
-  else if(view==='gifts'){if(!giftsLoaded){giftsLoaded=true;loadGifts();}}
+  else if(view==='gifts'){if(!giftsLoaded){giftsLoaded=true;loadGifts();}loadGiftMetrics().catch(e=>showError('Budget cadeaux : '+e.message));}
   else if(view==='deposits'){if(allDeposits.length===0&&!depositsLoading)loadDeposits(true);}
   else if(view==='claims'){loadRechargeClaims();}
   else if(view==='orders'){const search=document.getElementById('orderSearch');if(search&&allOrders.length===0)search.value='';if(allOrders.length===0&&!ordersLoading)loadOrders(true);if(!orderSummaryLoaded)loadOrderSummary();}
@@ -3961,16 +4057,228 @@ async function submitCustomerEmail(){
   finally{customerEmailSending=false;btn.disabled=false;btn.innerHTML='<i class="fas fa-paper-plane"></i> Envoyer';}
 }
 
+
+function giftMoney(value){return Number(value||0).toLocaleString('fr-FR')+' FCFA';}
+function giftBudgetIsReady(config){
+  return !!(config&&config.enabled===true&&Number(config.maxDailyXAF)>0&&Number(config.maxWeeklyXAF)>0&&Number(config.maxMonthlyXAF)>0&&Number(config.maxYearlyXAF)>0);
+}
+async function loadGiftMetrics(){
+  const d=await fetchAdmin('/gifts/budget');
+  giftBudgetSnapshot=d;
+  const config=d.config||{};
+  const ready=giftBudgetIsReady(config);
+  const fields={giftBudgetDaily:config.maxDailyXAF||'',giftBudgetWeekly:config.maxWeeklyXAF||'',giftBudgetMonthly:config.maxMonthlyXAF||'',giftBudgetYearly:config.maxYearlyXAF||''};
+  Object.entries(fields).forEach(([id,value])=>{const el=document.getElementById(id);if(el)el.value=value;});
+  const state=document.getElementById('giftBudgetState');
+  if(state){state.textContent=ready?'Budget actif':'Budget à configurer';state.classList.toggle('ready',ready);}
+  const hint=document.getElementById('giftBudgetHint');
+  if(hint)hint.textContent=ready?'Les exécutions automatiques sont bloquées dès qu’un plafond journalier, hebdomadaire, mensuel ou annuel serait dépassé.':'Configurez et enregistrez les quatre plafonds pour autoriser les crédits et commandes cadeaux automatiques.';
+  const rows=d.periods||{};
+  const show=(period,amountId,countId)=>{
+    const row=rows[period]||{};
+    const a=document.getElementById(amountId),c=document.getElementById(countId);
+    if(a)a.textContent=giftMoney(row.spentXAF||0);
+    if(c)c.textContent=
+      Number(row.giftCount||0).toLocaleString('fr-FR')+' cadeaux · '+
+      Number(row.providerOrderCount||0).toLocaleString('fr-FR')+' commandes offertes · '+
+      Number(row.balanceCreditCount||0).toLocaleString('fr-FR')+' crédits · coût commandes '+
+      giftMoney(row.providerCostsXAF||0)+' / crédits '+giftMoney(row.walletCreditsXAF||0);
+  };
+  show('day','giftSpendDay','giftCountDay');show('week','giftSpendWeek','giftCountWeek');
+  show('month','giftSpendMonth','giftCountMonth');show('year','giftSpendYear','giftCountYear');
+  show('lifetime','giftSpendLifetime','giftCountLifetime');
+  return d;
+}
+async function saveGiftBudget(){
+  const btn=document.getElementById('saveGiftBudgetBtn');
+  const values={
+    maxDailyXAF:Number(document.getElementById('giftBudgetDaily').value),
+    maxWeeklyXAF:Number(document.getElementById('giftBudgetWeekly').value),
+    maxMonthlyXAF:Number(document.getElementById('giftBudgetMonthly').value),
+    maxYearlyXAF:Number(document.getElementById('giftBudgetYearly').value),
+    enabled:true
+  };
+  if(Object.entries(values).some(([key,value])=>key!=='enabled'&&(!Number.isSafeInteger(value)||value<=0))){
+    showError('Renseignez les quatre plafonds avec des montants entiers positifs en FCFA.');return;
+  }
+  if(!confirm('Enregistrer ces limites de dépenses cadeaux ? Les nouvelles exécutions automatiques seront bloquées dès qu’une limite sera atteinte.'))return;
+  if(btn){btn.disabled=true;btn.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Enregistrement…';}
+  try{
+    const d=await fetchAdmin('/gifts/budget',{method:'PUT',body:JSON.stringify(values)});
+    giftBudgetSnapshot=d;await loadGiftMetrics();showToast('Plafonds cadeaux enregistrés.');
+  }catch(error){showError('Budget cadeaux : '+error.message);}
+  finally{if(btn){btn.disabled=false;btn.innerHTML='<i class="fas fa-floppy-disk"></i> Enregistrer les plafonds';}}
+}
+function giftNormalizeText(value){return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();}
+function giftExpectedQuantity(g){return g&&g.giftType==='likes'?25:g&&g.giftType==='tiktok'?1000:0;}
+function giftServicePlatformMatch(service,g){
+  const text=giftNormalizeText((service.name||'')+' '+(service.category||''));
+  const platform=giftNormalizeText(g.giftType==='tiktok'?'TikTok':g.platform||'');
+  if(platform.includes('facebook'))return text.includes('facebook')||/\bfb\b/.test(text);
+  if(platform.includes('instagram'))return text.includes('instagram')||/\big\b/.test(text);
+  if(platform.includes('tiktok'))return text.includes('tiktok');
+  if(platform.includes('youtube'))return text.includes('youtube');
+  if(platform.includes('telegram'))return text.includes('telegram');
+  if(platform.includes('twitter')||platform==='x')return text.includes('twitter')||text.includes(' x ');
+  return platform?text.includes(platform):false;
+}
+function giftServiceKindMatch(service,g){
+  const text=giftNormalizeText((service.name||'')+' '+(service.category||''));
+  return g.giftType==='likes'?(/\blikes?\b|\bj'aime\b/.test(text)):(/\bviews?\b|\bvues?\b/.test(text));
+}
+function giftServiceEstimateXAF(service,g){
+  const qty=giftExpectedQuantity(g),type=giftNormalizeText(service.type||'');
+  const unit=type.includes('per unit')||type.includes('per_unit')||type.includes('per one')||type.includes('per 1');
+  const raw=Number(service.rate||0)*650*(unit?qty:qty/1000);
+  return Number.isFinite(raw)&&raw>0?Math.max(1,Math.ceil(raw)):0;
+}
+async function loadGiftServicesFor(g){
+  const select=document.getElementById('giftServiceSelect'),estimate=document.getElementById('giftServiceEstimate');
+  if(!select)return;
+  select.innerHTML='<option value="">Chargement des services standards…</option>';
+  const data=await fetchAdmin('/gifts/catalog');
+  giftServiceCatalog=data.services||[];
+  const quantity=giftExpectedQuantity(g);
+  const candidates=giftServiceCatalog.filter(service=>giftServicePlatformMatch(service,g)&&giftServiceKindMatch(service,g)&&quantity>=Number(service.min||1)&&quantity<=Number(service.max||1000000));
+  const preferred=candidates.filter(service=>/\bmedium\b|\bmoyen(ne)?\b|\bstandard\b|\bnormal\b/i.test(service.name+' '+service.category));
+  const ordered=[...preferred,...candidates.filter(service=>!preferred.includes(service))];
+  select.innerHTML='';
+  const placeholder=document.createElement('option');placeholder.value='';
+  placeholder.textContent=ordered.length?'Choisissez le service de qualité souhaitée':'Aucun service compatible trouvé';select.appendChild(placeholder);
+  ordered.forEach(service=>{
+    const option=document.createElement('option');option.value=service.id;
+    const quality=/\bmedium\b|\bmoyen(ne)?\b|\bstandard\b|\bnormal\b/i.test(service.name+' '+service.category)?' · qualité moyenne/standard':'';
+    option.textContent=service.name+quality+' · '+giftMoney(giftServiceEstimateXAF(service,g));
+    select.appendChild(option);
+  });
+  if(preferred.length)select.value=preferred[0].id;
+  else if(ordered.length===1)select.value=ordered[0].id;
+  else if(estimate)estimate.textContent='Aucun service de qualité moyenne clairement identifié. Choisissez soigneusement un service compatible ou gardez le traitement manuel.';
+  select.onchange=updateGiftServiceEstimate;updateGiftServiceEstimate();
+}
+function updateGiftServiceEstimate(){
+  if(!currentExecutionGift)return;
+  const select=document.getElementById('giftServiceSelect'),estimate=document.getElementById('giftServiceEstimate');
+  const service=giftServiceCatalog.find(row=>row.id===select?.value);
+  if(!estimate)return;
+  if(!service){estimate.textContent='Aucun service sélectionné. Vérifiez le type, la plateforme et la quantité exacte.';return;}
+  estimate.textContent='Coût fournisseur estimé : '+giftMoney(giftServiceEstimateXAF(service,currentExecutionGift))+' · Quantité : '+giftExpectedQuantity(currentExecutionGift)+' · Minimum / maximum : '+Number(service.min||1)+' / '+Number(service.max||1000000);
+}
+function onGiftExecutionModeChange(){
+  if(!currentExecutionGift)return;
+  const automatic=document.getElementById('giftExecutionAutomatic'),serviceArea=document.getElementById('giftServiceArea');
+  const showService=currentExecutionGift.giftType!=='money'&&automatic&&automatic.checked&&!automatic.disabled;
+  if(serviceArea)serviceArea.style.display=showService?'block':'none';
+}
+async function openGiftExecutionModal(giftId){
+  const g=allGifts.find(row=>row.id===giftId);if(!g)return;
+  const providerFailureCanBeRetried=g.status==='failed'&&g.executionStatus==='provider_failed';
+  if(g.status!=='pending'&&g.executionStatus!=='manual_pending'&&!providerFailureCanBeRetried){showError('Cette demande ne peut plus être validée dans son état actuel.');return;}
+  if(['reserved','submitting','submitted','unknown','completed'].includes(String(g.executionStatus||''))){
+    showError('Un traitement automatique est déjà lancé ou doit être vérifié avant toute nouvelle action.');return;
+  }
+  currentExecutionGift=g;
+  const summary=document.getElementById('giftExecutionSummary');
+  if(summary)summary.innerHTML='<strong>'+esc(g.userName||g.email||g.userId||'Client')+' · '+esc(giftPlainLabel(g.giftType))+'</strong><small>'+esc(g.email||'E-mail non renseigné')+(g.platform?' · '+esc(g.platform):'')+'</small><small>'+esc(g.link||'Aucun lien renseigné')+'</small>';
+  const money=g.giftType==='money',quantity=giftExpectedQuantity(g);
+  const autoRadio=document.getElementById('giftExecutionAutomatic'),manualRadio=document.getElementById('giftExecutionManual');
+  const autoTitle=document.getElementById('giftAutomaticTitle'),autoDescription=document.getElementById('giftAutomaticDescription');
+  const quantityField=document.getElementById('giftExecutionQuantity');
+  if(quantityField)quantityField.value=quantity?quantity.toLocaleString('fr-FR'):'—';
+  if(autoTitle)autoTitle.textContent=money?'Oui, créditer 25 FCFA automatiquement':'Oui, envoyer la commande standard automatiquement';
+  if(autoDescription)autoDescription.textContent=money?'Recherche le compte associé à l’adresse e-mail et ajoute 25 FCFA à son solde, une seule fois.':'Choisissez le service de la plateforme et de la qualité voulues. La quantité offerte reste fixe.';
+  let ready=giftBudgetIsReady(giftBudgetSnapshot&&giftBudgetSnapshot.config);
+  if(!ready){try{await loadGiftMetrics();ready=giftBudgetIsReady(giftBudgetSnapshot&&giftBudgetSnapshot.config);}catch(_){}}
+  if(autoRadio)autoRadio.disabled=!ready;
+  if(manualRadio)manualRadio.checked=!ready;
+  if(autoRadio)autoRadio.checked=ready;
+  const warning=document.getElementById('giftExecutionBudgetWarning');
+  if(warning){
+    const config=giftBudgetSnapshot&&giftBudgetSnapshot.config||{};
+    warning.textContent=ready?'Plafonds actifs : jour '+giftMoney(config.maxDailyXAF)+' · semaine '+giftMoney(config.maxWeeklyXAF)+' · mois '+giftMoney(config.maxMonthlyXAF)+' · année '+giftMoney(config.maxYearlyXAF)+'. Une limite atteinte bloquera le traitement.':'Automatisation désactivée : configurez d’abord les quatre plafonds budgétaires dans cette section. Vous pouvez encore approuver le cadeau pour un traitement manuel.';
+  }
+  const serviceArea=document.getElementById('giftServiceArea');
+  if(serviceArea)serviceArea.style.display=(!money&&ready)?'block':'none';
+  if(!money&&ready){
+    try{await loadGiftServicesFor(g);}
+    catch(error){
+      const select=document.getElementById('giftServiceSelect');if(select)select.innerHTML='<option value="">Catalogue indisponible</option>';
+      const estimate=document.getElementById('giftServiceEstimate');if(estimate)estimate.textContent=error.message||'Impossible de charger le catalogue standard.';
+    }
+  }
+  onGiftExecutionModeChange();
+  const button=document.getElementById('giftExecutionConfirmBtn');
+  if(button){button.disabled=false;button.innerHTML='<i class="fas fa-check-double"></i> Confirmer et traiter';}
+  document.getElementById('giftExecutionModal').classList.add('active');
+}
+function closeGiftExecutionModal(){
+  const modal=document.getElementById('giftExecutionModal');if(modal)modal.classList.remove('active');
+  if(!giftSending)currentExecutionGift=null;
+}
+async function executeGiftAction(){
+  if(!currentExecutionGift||giftSending)return;
+  const g=currentExecutionGift,automatic=document.getElementById('giftExecutionAutomatic');
+  const isAutomatic=!!(automatic&&automatic.checked&&!automatic.disabled);
+  let actionType='manual_approval',serviceId='',service=null;
+  const quantity=giftExpectedQuantity(g);
+  if(isAutomatic&&g.giftType==='money')actionType='balance_credit';
+  else if(isAutomatic){
+    actionType='provider_order';serviceId=document.getElementById('giftServiceSelect')?.value||'';
+    service=giftServiceCatalog.find(row=>row.id===serviceId);
+    if(!serviceId||!service){showError('Sélectionnez un service standard compatible avant de continuer.');return;}
+    if(quantity<Number(service.min||1)||quantity>Number(service.max||1000000)){showError('Le service ne permet pas la quantité exacte du cadeau ('+quantity+').');return;}
+  }
+  let confirmText;
+  if(actionType==='balance_credit')confirmText='Confirmer le crédit automatique de 25 FCFA sur le compte de '+(g.email||g.userName||'ce client')+' ?';
+  else if(actionType==='provider_order')confirmText='Envoyer maintenant '+quantity+' '+(g.giftType==='likes'?'likes':'vues')+' via le service standard "'+service.name+'" ?\n\nCoût fournisseur estimé : '+giftMoney(giftServiceEstimateXAF(service,g))+'. Ce coût sera imputé au budget cadeaux, sans débit du client.';
+  else confirmText='Valider ce cadeau pour un traitement manuel, sans crédit automatique ni commande fournisseur ?';
+  if(!confirm(confirmText))return;
+  giftSending=true;
+  const btn=document.getElementById('giftExecutionConfirmBtn');
+  if(btn){btn.disabled=true;btn.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Traitement…';}
+  try{
+    const data=await fetchAdmin('/gifts/'+encodeURIComponent(g.id)+'/execute',{method:'POST',body:JSON.stringify({actionType,serviceId})});
+    g.status=data.status||g.status;g.executionStatus=data.executionStatus||g.executionStatus;
+    if(data.providerOrderId)g.providerOrderId=data.providerOrderId;
+    if(data.serviceName)g.selectedServiceName=data.serviceName;
+    if(data.costXAF!=null)g.giftCostXAF=Number(data.costXAF);
+    if(data.creditedAmountXAF!=null)g.creditedAmountXAF=Number(data.creditedAmountXAF);
+    if(data.message)g.executionMessage=data.message;
+    closeGiftExecutionModal();filterGifts();await loadGiftMetrics().catch(()=>{});
+    showToast(data.message||'Cadeau pris en charge.');
+    const emailType=actionType==='balance_credit'?'delivered':actionType==='provider_order'?'launched':'confirmation';
+    if(confirm('Le traitement a été enregistré. Souhaitez-vous envoyer un e-mail à '+(g.email||'cet utilisateur')+' pour l’informer ?')){
+      await openGiftEmailModalForStatus(g.id,emailType);
+    }
+    await loadGifts();
+  }catch(error){
+    showError('Traitement du cadeau : '+error.message);await loadGifts().catch(()=>{});await loadGiftMetrics().catch(()=>{});
+  }finally{
+    giftSending=false;if(btn){btn.disabled=false;btn.innerHTML='<i class="fas fa-check-double"></i> Confirmer et traiter';}
+  }
+}
+async function checkGiftProviderStatus(giftId){
+  const g=allGifts.find(row=>row.id===giftId);if(!g)return;
+  try{
+    const data=await fetchAdmin('/gifts/'+encodeURIComponent(giftId)+'/check-status',{method:'POST',body:'{}'});
+    g.status=data.status||g.status;g.executionStatus=data.status==='delivered'?'completed':data.status==='failed'?'provider_failed':'submitted';
+    g.providerStatus=data.providerStatus||null;await loadGifts();await loadGiftMetrics().catch(()=>{});
+    showToast('Statut fournisseur : '+(data.providerStatus||data.status));
+    if(data.status==='delivered'&&confirm('Le fournisseur confirme la livraison. Souhaitez-vous prévenir le client par e-mail ?')){
+      await openGiftEmailModalForStatus(giftId,'delivered');
+    }
+  }catch(error){showError('Vérification du cadeau : '+error.message);await loadGifts().catch(()=>{});}
+}
 async function loadGifts(){
   const tb=document.getElementById('giftsBody');
-  tb.innerHTML='<tr><td colspan="7" class="loading"><i class="fas fa-circle-notch"></i> Chargement…</td></tr>';
+  tb.innerHTML='<tr><td colspan="8" class="loading"><i class="fas fa-circle-notch"></i> Chargement…</td></tr>';
   const statusFilter=document.getElementById('giftStatusFilter').value;
   const backendStatus=statusFilter==='late'?'pending':statusFilter;
   const limit=document.getElementById('giftLimit').value;
   try{
     const d=await fetchAdmin(`/gifts?status=${backendStatus}&limit=${limit}`);
     if(d.success){allGifts=d.claims||[];allGifts=sortByDateDesc(allGifts);filterGifts();}
-  }catch(e){tb.innerHTML=`<tr><td colspan="7" class="loading">Erreur : ${e.message}</td></tr>`;}
+  }catch(e){tb.innerHTML=`<tr><td colspan="8" class="loading">Erreur : ${e.message}</td></tr>`;}
 }
 function filterGifts(){
   const tF=document.getElementById('giftTypeFilter').value;
@@ -3992,31 +4300,79 @@ function giftTypeLabel(g){
 function statusLabel(s){
   if(s==='delivered')return '<span class="badge badge-delivered"><i class="fas fa-check"></i> Livré</span>';
   if(s==='rejected')return '<span class="badge badge-rejected"><i class="fas fa-xmark"></i> Rejeté</span>';
+  if(s==='processing')return '<span class="badge badge-pending"><i class="fas fa-rotate fa-spin"></i> En traitement</span>';
+  if(s==='failed')return '<span class="badge badge-rejected"><i class="fas fa-triangle-exclamation"></i> À vérifier</span>';
   return '<span class="badge badge-pending"><i class="fas fa-clock"></i> En attente</span>';
 }
 function renderGifts(list){
   const tb=document.getElementById('giftsBody');tb.innerHTML='';
-  if(!list.length){tb.innerHTML='<tr><td colspan="7" class="loading">Aucune demande</td></tr>';updateGiftStats([]);return;}
+  if(!list.length){tb.innerHTML='<tr><td colspan="8" class="loading">Aucune demande</td></tr>';updateGiftStats([]);return;}
   list.forEach(g=>{
     const age=getGiftAgeDays(g.createdAt);const ageL=shortAge(g.createdAt);
     const isLate=g.status==='pending'&&age!==null&&age>=1;
-    const ageBadge=ageL?`<span class="age-badge ${isLate?'old':''}">${ageL}</span>`:'';
-    const user=g.userName?`<strong>${esc(g.userName)}</strong>${g.email?'<br><small style="color:var(--text-dim);">'+esc(g.email)+'</small>':''}`:esc(g.email||g.userId||'Inconnu');
+    const ageBadge=ageL?'<span class="age-badge '+(isLate?'old':'')+'">'+esc(ageL)+'</span>':'';
+    const user=g.userName?'<strong>'+esc(g.userName)+'</strong>'+(g.email?'<br><small style="color:var(--text-dim);">'+esc(g.email)+'</small>':''):esc(g.email||g.userId||'Inconnu');
     const links=[];
-    if(g.link)links.push(`<a href="${escAttr(g.link)}" target="_blank" rel="noopener" style="color:var(--accent);word-break:break-all;font-size:.78rem;">${esc(g.link)}</a>`);
-    if(g.whatsapp)links.push(`<div style="margin-top:4px;font-size:.78rem;color:var(--text-dim);">+${esc(g.whatsapp)} <button class="btn btn-outline btn-sm" style="padding:2px 6px;" onclick="copyText('${escAttr(g.whatsapp)}')"><i class="fas fa-copy"></i></button></div>`);
-    const waBtn=`<button class="btn btn-wa btn-sm" ${!g.whatsapp?'disabled':''} onclick="${g.whatsapp?"openWaModal('"+escAttr(g.id)+"')":''}"><i class="fab fa-whatsapp"></i></button>`;
+    if(g.link)links.push('<a href="'+escAttr(g.link)+'" target="_blank" rel="noopener" style="color:var(--accent);word-break:break-all;font-size:.78rem;">'+esc(g.link)+'</a>');
+    if(g.whatsapp)links.push('<div style="margin-top:4px;font-size:.78rem;color:var(--text-dim);">+'+esc(g.whatsapp)+' <button class="btn btn-outline btn-sm" style="padding:2px 6px;" onclick="copyText(\''+escAttr(g.whatsapp)+'\')"><i class="fas fa-copy"></i></button></div>');
+    const waBtn='<button class="btn btn-wa btn-sm" '+(!g.whatsapp?'disabled':'')+' onclick="'+(g.whatsapp?'openWaModal(\''+escAttr(g.id)+'\')':'')+'"><i class="fab fa-whatsapp"></i></button>';
     const emailBtn='<button class="btn btn-outline btn-sm" '+(!(g.email||g.userId)?'disabled':'')+' onclick="'+((g.email||g.userId)?"openGiftEmailModal('"+escAttr(g.id)+"')":'')+'" title="Email"><i class="fas fa-envelope"></i></button>';
+    let executionInfo='—';
+    if(g.executionStatus==='manual_pending')executionInfo='<strong>Validé · traitement manuel</strong>';
+    else if(g.selectedServiceName)executionInfo='<strong>'+esc(g.selectedServiceName)+'</strong>';
+    else if(g.executionStatus==='completed'&&g.giftType==='money')executionInfo='<strong>Solde crédité : '+giftMoney(g.creditedAmountXAF||25)+'</strong>';
+    else if(g.executionStatus==='unknown')executionInfo='<strong>Résultat incertain</strong><small class="gift-action-meta">Vérification manuelle requise pour éviter un double envoi.</small>';
+    if(g.providerOrderId)executionInfo+='<small class="gift-action-meta">Commande fournisseur : '+esc(g.providerOrderId)+'</small>';
+    if(Number(g.giftCostXAF||0)>0)executionInfo+='<small class="gift-action-meta">Coût cadeau : '+giftMoney(g.giftCostXAF)+'</small>';
+    if(g.executionError)executionInfo+='<small class="gift-action-meta">'+esc(g.executionError)+'</small>';
     const tr=document.createElement('tr');
-    tr.innerHTML=`<td style="font-size:.78rem;color:var(--text-dim);white-space:nowrap;">${formatDate(g.createdAt)}${ageBadge}</td><td style="font-size:.84rem;">${user}</td><td>${esc(g.country||'–')}</td><td>${giftTypeLabel(g)}</td><td>${links.length?links.join(''):'–'}</td><td>${statusLabel(g.status)}</td><td><div class="action-row">${waBtn}${g.userId?`<button class="btn btn-blue btn-sm" title="Fiche client" onclick="openCustomerDetail('${escAttr(g.userId)}')"><i class="fas fa-user"></i></button>`:''}${emailBtn}${g.link?`<button class="btn btn-outline btn-sm" onclick="copyText('${escAttr(g.link)}')"><i class="fas fa-copy"></i></button>`:''}${g.status==='pending'?`<button class="btn btn-green btn-sm" onclick="setGiftStatus('${escAttr(g.id)}','delivered')" title="Livré"><i class="fas fa-check"></i></button><button class="btn btn-red btn-sm" onclick="setGiftStatus('${escAttr(g.id)}','rejected')" title="Rejeter"><i class="fas fa-xmark"></i></button>`:`<button class="btn btn-outline btn-sm" onclick="setGiftStatus('${escAttr(g.id)}','pending')" title="Réouvrir"><i class="fas fa-rotate-left"></i></button>`}</div></td>`;
+    let actionButtons='';
+    if(g.status==='pending'){
+      if(g.executionStatus==='manual_pending'){
+        actionButtons+='<button class="btn btn-gold btn-sm" onclick="openGiftExecutionModal(\''+escAttr(g.id)+'\')" title="Reprendre la validation"><i class="fas fa-gear"></i></button>';
+        actionButtons+='<button class="btn btn-green btn-sm" onclick="setGiftStatus(\''+escAttr(g.id)+'\',\'delivered\')" title="Confirmer la livraison manuelle"><i class="fas fa-check"></i></button>';
+      }else{
+        actionButtons+='<button class="btn btn-green btn-sm" onclick="openGiftExecutionModal(\''+escAttr(g.id)+'\')" title="Valider et traiter"><i class="fas fa-check-double"></i></button>';
+      }
+      actionButtons+='<button class="btn btn-red btn-sm" onclick="setGiftStatus(\''+escAttr(g.id)+'\',\'rejected\')" title="Rejeter"><i class="fas fa-xmark"></i></button>';
+    }else if(g.status==='processing'){
+      actionButtons+=g.providerOrderId
+        ?'<button class="btn btn-blue btn-sm" onclick="checkGiftProviderStatus(\''+escAttr(g.id)+'\')" title="Vérifier la commande fournisseur"><i class="fas fa-rotate"></i></button>'
+        :'<button class="btn btn-outline btn-sm" disabled title="Résultat incertain : vérification manuelle"><i class="fas fa-triangle-exclamation"></i></button>';
+    }else if(g.status==='failed'){
+      if(g.executionStatus==='provider_failed'){
+        actionButtons+='<button class="btn btn-gold btn-sm" onclick="openGiftExecutionModal(\''+escAttr(g.id)+'\')" title="Reprendre après échec fournisseur confirmé"><i class="fas fa-rotate-right"></i></button>';
+        actionButtons+='<button class="btn btn-red btn-sm" onclick="setGiftStatus(\''+escAttr(g.id)+'\',\'rejected\')" title="Rejeter après échec confirmé"><i class="fas fa-xmark"></i></button>';
+      }else{
+        actionButtons+='<button class="btn btn-outline btn-sm" disabled title="Vérification manuelle nécessaire"><i class="fas fa-triangle-exclamation"></i></button>';
+      }
+    }
+    tr.innerHTML=
+      '<td style="font-size:.78rem;color:var(--text-dim);white-space:nowrap;">'+esc(formatDate(g.createdAt))+ageBadge+'</td>'+
+      '<td style="font-size:.84rem;">'+user+'</td>'+
+      '<td>'+esc(g.country||'–')+'</td>'+
+      '<td>'+giftTypeLabel(g)+'</td>'+
+      '<td>'+(links.length?links.join(''):'–')+'</td>'+
+      '<td>'+executionInfo+'</td>'+
+      '<td>'+statusLabel(g.status)+(g.providerStatus?'<small class="gift-action-meta">Fournisseur : '+esc(g.providerStatus)+'</small>':'')+'</td>'+
+      '<td><div class="action-row">'+waBtn+(g.userId?'<button class="btn btn-blue btn-sm" title="Fiche client" onclick="openCustomerDetail(\''+escAttr(g.userId)+'\')"><i class="fas fa-user"></i></button>':'')+emailBtn+
+      (g.link?'<button class="btn btn-outline btn-sm" onclick="copyText(\''+escAttr(g.link)+'\')"><i class="fas fa-copy"></i></button>':'')+actionButtons+'</div></td>';
     tb.appendChild(tr);
   });
   updateGiftStats(list);
 }
 function updateGiftStats(list){
   const p=list.filter(g=>g.status==='pending').length,d=list.filter(g=>g.status==='delivered').length,r=list.filter(g=>g.status==='rejected').length;
+  const processing=list.filter(g=>g.status==='processing').length,failed=list.filter(g=>g.status==='failed').length;
   const late=list.filter(g=>g.status==='pending'&&(getGiftAgeDays(g.createdAt)||0)>=1).length;
-  document.getElementById('giftStatsBar').innerHTML=`<div class="stat-item"><i class="fas fa-list" style="color:var(--gold);"></i> Affichés : <strong>${list.length}</strong></div><div class="stat-sep"></div><div class="stat-item"><i class="fas fa-clock" style="color:var(--warning);"></i> En attente : <strong>${p}</strong></div><div class="stat-sep"></div><div class="stat-item"><i class="fas fa-check-circle" style="color:var(--green);"></i> Livrés : <strong>${d}</strong></div><div class="stat-sep"></div><div class="stat-item"><i class="fas fa-xmark-circle" style="color:var(--red);"></i> Rejetés : <strong>${r}</strong></div>${late?`<div class="stat-sep"></div><div class="stat-item"><i class="fas fa-exclamation-triangle" style="color:var(--red);"></i> En retard : <strong>${late}</strong></div>`:''}`;
+  document.getElementById('giftStatsBar').innerHTML=
+    '<div class="stat-item"><i class="fas fa-list" style="color:var(--gold);"></i> Affichés : <strong>'+list.length+'</strong></div>'+
+    '<div class="stat-sep"></div><div class="stat-item"><i class="fas fa-clock" style="color:var(--warning);"></i> En attente : <strong>'+p+'</strong></div>'+
+    '<div class="stat-sep"></div><div class="stat-item"><i class="fas fa-rotate" style="color:var(--blue);"></i> En cours : <strong>'+processing+'</strong></div>'+
+    '<div class="stat-sep"></div><div class="stat-item"><i class="fas fa-check-circle" style="color:var(--green);"></i> Livrés : <strong>'+d+'</strong></div>'+
+    '<div class="stat-sep"></div><div class="stat-item"><i class="fas fa-triangle-exclamation" style="color:var(--red);"></i> À vérifier : <strong>'+failed+'</strong></div>'+
+    '<div class="stat-sep"></div><div class="stat-item"><i class="fas fa-xmark-circle" style="color:var(--red);"></i> Rejetés : <strong>'+r+'</strong></div>'+
+    (late?'<div class="stat-sep"></div><div class="stat-item"><i class="fas fa-exclamation-triangle" style="color:var(--red);"></i> En retard : <strong>'+late+'</strong></div>':'');
 }
 async function setGiftStatus(id,status){
   const g=allGifts.find(x=>x.id===id);if(!g)return;
@@ -4030,12 +4386,20 @@ async function setGiftStatus(id,status){
     const body={status};if(rejectionReason)body.note=rejectionReason;
     const r=await fetchAdmin(`/gifts/${id}/status`,{method:'POST',body:JSON.stringify(body)});
     if(!r.success){alert('Erreur : '+(r.error||'Inconnue'));return;}
-    g.status=status;if(rejectionReason)g.adminNote=rejectionReason;
+    g.status=status;
+    if(status==='delivered'&&g.executionStatus==='manual_pending')g.executionStatus='completed';
+    if(rejectionReason)g.adminNote=rejectionReason;
     filterGifts();
     if(previousStatus==='pending'&&status!=='pending')decrementGiftBadge(1);
     if(previousStatus!=='pending'&&status==='pending'){refreshAdminActivityBadges(true).catch(()=>{});}
-    if(status==='delivered'){setTimeout(()=>openGiftEmailModalForStatus(id,'delivered').catch(()=>{}),250);showToast('Livré ✓ Email prêt.');}
-    else if(status==='rejected'){setTimeout(()=>openGiftEmailModalForStatus(id,'rejected',rejectionReason).catch(()=>{}),250);showToast('Rejeté ✓ Email prêt.');}
+    if(status==='delivered'){
+      showToast('Livraison enregistrée.');
+      if(confirm('Le cadeau a été marqué comme livré. Souhaitez-vous envoyer un e-mail au client ?'))setTimeout(()=>openGiftEmailModalForStatus(id,'delivered').catch(()=>{}),180);
+    }
+    else if(status==='rejected'){
+      showToast('Demande rejetée.');
+      if(confirm('Souhaitez-vous envoyer un e-mail pour informer le client du refus ?'))setTimeout(()=>openGiftEmailModalForStatus(id,'rejected',rejectionReason).catch(()=>{}),180);
+    }
     else{showToast('Réouvert.');}
   }catch(e){alert('Erreur réseau : '+e.message);}
 }
@@ -4051,7 +4415,7 @@ async function openGiftEmailModal(giftId){
   const age=getGiftAgeDays(g.createdAt)||0;
   if(g.status==='delivered')rec='delivered';else if(g.status==='pending'&&age>=1)rec='delay';
   document.getElementById('giftEmailType').value=rec;updateGiftEmailPreview();
-  const combine=document.getElementById('sendGiftEmailAndMarkBtn');if(combine)combine.style.display=(g.status==='pending')?'inline-flex':'none';
+  const combine=document.getElementById('sendGiftEmailAndMarkBtn');if(combine)combine.style.display='none';
   document.getElementById('emailModal').classList.add('active');
 }
 async function openGiftEmailModalForStatus(giftId,forcedType,rejectionReason){
@@ -4060,9 +4424,10 @@ async function openGiftEmailModalForStatus(giftId,forcedType,rejectionReason){
   if(!g.email&&g.userId){try{const r=await fetchAdmin(`/gifts/${encodeURIComponent(g.id)}/recipient`);g.email=r.email||'';if(r.userName&&!g.userName)g.userName=r.userName;}catch(e){alert(e.message||'Aucun email disponible.');return;}}
   if(!g.email){alert('Aucun email disponible.');return;}
   document.getElementById('emailRecipientInfo').innerHTML=`<div class="name">${esc(g.userName||'Utilisateur')}</div><div class="meta">${esc(g.email)}</div><div class="meta">${esc(giftPlainLabel(g.giftType))} · ${esc(formatDate(g.createdAt))}${g.country?' · '+esc(g.country):''}</div>`;
-  const combine=document.getElementById('sendGiftEmailAndMarkBtn');if(combine)combine.style.display=(g.status==='pending')?'inline-flex':'none';
+  const combine=document.getElementById('sendGiftEmailAndMarkBtn');if(combine)combine.style.display='none';
   if(forcedType==='rejected'){document.getElementById('giftEmailType').value='custom';const p=document.getElementById('emailPreview');p.value=buildGiftRejectionText(g,rejectionReason);giftEmailPreviewEdited=true;}
   else if(forcedType==='delivered'){document.getElementById('giftEmailType').value='delivered';updateGiftEmailPreview();}
+  else if(forcedType==='launched'){document.getElementById('giftEmailType').value='launched';updateGiftEmailPreview();}
   else{document.getElementById('giftEmailType').value='confirmation';updateGiftEmailPreview();}
   document.getElementById('emailModal').classList.add('active');
 }
