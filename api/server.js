@@ -3,7 +3,7 @@
  *
  * ⚠️ CONFIDENTIEL : Ce fichier ne doit JAMAIS exposer les noms
  * des fournisseurs partenaires. Les identifiants publics utilisent
- * des codes opaques SBH1, SBH2, SBH3, SBH4.
+ * des codes opaques SBH1, SBH2, SBH3.
  */
 
 const express = require('express');
@@ -11,32 +11,30 @@ const express = require('express');
 module.exports = function createPublicRouter(deps) {
   const {
     db, admin,
-    callMTP, callExo, callAfriqueBoost, callSmmWiz,
+    callMTP, callExo, callAfriqueBoost,
     detectPlatformName,
     MTP_USD_TO_XAF, MTP_MULTIPLIER,
     EXO_USD_TO_XAF, EXO_MULTIPLIER,
     AFB_MULTIPLIER,
-    SMMWIZ_USD_TO_XAF, SMMWIZ_MULTIPLIER,
   } = deps;
 
   if (!db || !admin) throw new Error('createPublicRouter: db et admin sont requis.');
-  if (typeof callMTP !== 'function' || typeof callAfriqueBoost !== 'function' || typeof callSmmWiz !== 'function') {
+  if (typeof callMTP !== 'function' || typeof callAfriqueBoost !== 'function') {
     throw new Error('createPublicRouter: helpers fournisseurs manquants.');
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // CODES SOURCES PUBLIQUES — SBH1 / SBH2 / SBH3 / SBH4
+  // CODES SOURCES PUBLIQUES — SBH1 / SBH2 / SBH3
   // Ne JAMAIS révéler la vraie source derrière chaque code.
   // ═══════════════════════════════════════════════════════════════
   const PROVIDER_CODES = {
     'mtp':          'SBH1',
-    'exo':          'SBH2',
+    'exo':           'SBH2',
     'afriqueboost': 'SBH3',
-    'smmwiz':       'SBH4',
   };
   const CODES_TO_PROVIDER = {};
   Object.keys(PROVIDER_CODES).forEach(k => { CODES_TO_PROVIDER[PROVIDER_CODES[k]] = k; });
-  const PUBLIC_SOURCES = Object.values(PROVIDER_CODES); // ['SBH1','SBH2','SBH3','SBH4']
+  const PUBLIC_SOURCES = Object.values(PROVIDER_CODES); // ['SBH1','SBH2','SBH3']
 
   const router = express.Router();
 
@@ -54,10 +52,14 @@ module.exports = function createPublicRouter(deps) {
   }
 
   function makeEntry(s, providerKey, rate, usdToXaf, multiplier) {
-    const priceXAF = usdToXaf
-      ? Math.round(rate * usdToXaf * multiplier)
-      : Math.round(rate * multiplier);
-    if (priceXAF <= 0 || !s.service) return null;
+    const fx = Number(usdToXaf) > 0 ? Number(usdToXaf) : 1;
+    const providerCostPerUnitXAF = Math.round(Number(rate) * fx);
+    const priceXAF = Math.round(Number(rate) * fx * Number(multiplier));
+    if (!Number.isFinite(priceXAF) || priceXAF <= 0 || !s.service ||
+        !Number.isFinite(providerCostPerUnitXAF) || providerCostPerUnitXAF <= 0) return null;
+    const type = String(s.type || 'default').toLowerCase();
+    const pricingMode = type.includes('package') ? 'package' :
+      (type.includes('per unit') || type.includes('per one') || type.includes('per 1') ? 'per_unit' : 'per_1000');
     return {
       service_id: `sbh_${PROVIDER_CODES[providerKey]}_${s.service}`,
       provider: 'sbh',
@@ -65,12 +67,15 @@ module.exports = function createPublicRouter(deps) {
       name: s.name || '',
       category: s.category || '',
       type: s.type || 'default',
+      pricing_mode: pricingMode,
       price_per_1000: priceXAF,
       min: parseInt(s.min) || 0,
       max: parseInt(s.max) || 0,
       refill: s.refill === true || s.refill === 'true' || s.refill === 1,
       cancel: s.cancel === true || s.cancel === 'true' || s.cancel === 1,
       description: s.description || null,
+      _providerCostPerUnitXAF: providerCostPerUnitXAF,
+      _providerMultiplier: Number(multiplier),
     };
   }
 
@@ -115,20 +120,9 @@ module.exports = function createPublicRouter(deps) {
       }
     } catch (e) { console.error('[public/catalog] SBH3 indisponible:', e.message); }
 
-    // ── SBH4 ──
-    try {
-      const raw = await callSmmWiz({ action: 'services' });
-      if (Array.isArray(raw)) {
-        raw.forEach(s => {
-          const e = makeEntry(s, 'smmwiz', parseFloat(s.rate) || 0, SMMWIZ_USD_TO_XAF, SMMWIZ_MULTIPLIER);
-          if (e) services.push(e);
-        });
-      }
-    } catch (e) { console.error('[public/catalog] SBH4 indisponible:', e.message); }
-
     _catalogCache = services;
     _catalogCacheTime = Date.now();
-    console.log(`[public/catalog] ${services.length} services exposés (sources SBH1-SBH4)`);
+    console.log(`[public/catalog] ${services.length} services exposés (sources SBH1-SBH3)`);
     return services;
   }
 
@@ -168,7 +162,7 @@ module.exports = function createPublicRouter(deps) {
   });
 
   // ─── GET /api/v1/sources ─────────────────────────────────────
-  // Renvoie la liste des sources publiques (SBH1, SBH2, SBH3, SBH4)
+  // Renvoie la liste des sources publiques (SBH1, SBH2, SBH3)
   // + le nombre de services disponibles par source.
   router.get('/sources', async (req, res) => {
     try {
@@ -198,7 +192,7 @@ module.exports = function createPublicRouter(deps) {
 
       let filtered = services;
 
-      // Filtre par source (SBH1, SBH2, SBH3, SBH4)
+      // Filtre par source (SBH1, SBH2, SBH3)
       if (source) {
         if (!PUBLIC_SOURCES.includes(source)) {
           return res.status(400).json({
@@ -216,7 +210,7 @@ module.exports = function createPublicRouter(deps) {
 
       res.json({
         success: true,
-        services: filtered,
+        services: filtered.map(({ _providerCostPerUnitXAF, _providerMultiplier, ...publicService }) => publicService),
         total: filtered.length,
         sources: PUBLIC_SOURCES
       });
@@ -264,13 +258,21 @@ module.exports = function createPublicRouter(deps) {
         return res.status(400).json({ success: false, error: 'Service introuvable dans le catalogue.' });
       }
 
-      if (qty < service.min) return res.status(400).json({ success: false, error: `Quantité minimale : ${service.min}.` });
-      if (qty > service.max) return res.status(400).json({ success: false, error: `Quantité maximale : ${service.max}.` });
-
-      const isPackage = (service.type || '').toLowerCase().includes('package');
-      const costRaw = isPackage ? service.price_per_1000 : (service.price_per_1000 / 1000) * qty;
+      const pricingMode = service.pricing_mode || 'per_1000';
+      const isPackage = pricingMode === 'package';
+      const finalQuantity = isPackage ? 1 : qty;
+      if (!isPackage && finalQuantity < service.min) return res.status(400).json({ success: false, error: `Quantité minimale : ${service.min}.` });
+      if (!isPackage && finalQuantity > service.max) return res.status(400).json({ success: false, error: `Quantité maximale : ${service.max}.` });
+      const costRaw = isPackage
+        ? service.price_per_1000
+        : (pricingMode === 'per_unit' ? service.price_per_1000 * finalQuantity : (service.price_per_1000 / 1000) * finalQuantity);
       const cost = Math.max(1, Math.round(costRaw));
-      if (!Number.isFinite(cost) || cost <= 0) {
+      const providerUnitCost = Number(service._providerCostPerUnitXAF || 0);
+      const providerCostXAF = isPackage ? providerUnitCost :
+        (pricingMode === 'per_unit' ? providerUnitCost * finalQuantity : Math.round(providerUnitCost * finalQuantity / 1000));
+      const estimatedProfitXAF = cost - providerCostXAF;
+      const providerMultiplier = Number(service._providerMultiplier || 1);
+      if (!Number.isSafeInteger(cost) || cost <= 0 || !Number.isSafeInteger(providerCostXAF) || providerCostXAF <= 0) {
         return res.status(400).json({ success: false, error: 'Coût de commande invalide.' });
       }
 
@@ -287,34 +289,26 @@ module.exports = function createPublicRouter(deps) {
       let providerOrderId = null;
 
       if (provider === 'mtp') {
-        const params = { action: 'add', service: providerServiceId, link, quantity: qty };
+        const params = { action: 'add', service: providerServiceId, link };
+        if (pricingMode !== 'package') params.quantity = finalQuantity;
         if (comments) params.comments = String(comments).substring(0, 500);
         const result = await callMTP(params);
         if (result.error) return res.status(400).json({ success: false, error: 'Erreur fournisseur : ' + result.error });
         if (!result.order) return res.status(400).json({ success: false, error: 'Commande non confirmée par le fournisseur.' });
         providerOrderId = result.order;
       } else if (provider === 'exo' && typeof callExo === 'function') {
-        const params = { action: 'add', service: providerServiceId, link, quantity: qty };
+        const params = { action: 'add', service: providerServiceId, link };
+        if (pricingMode !== 'package') params.quantity = finalQuantity;
         if (comments) params.comments = String(comments).substring(0, 500);
         const result = await callExo(params);
         if (result.error) return res.status(400).json({ success: false, error: 'Erreur fournisseur : ' + result.error });
         if (!result.order) return res.status(400).json({ success: false, error: 'Commande non confirmée par le fournisseur.' });
         providerOrderId = result.order;
       } else if (provider === 'afriqueboost') {
-        const params = { action: 'add', service: providerServiceId, link, quantity: qty };
+        const params = { action: 'add', service: providerServiceId, link };
+        if (pricingMode !== 'package') params.quantity = finalQuantity;
         if (comments) params.comments = String(comments).substring(0, 500);
         const result = await callAfriqueBoost(params);
-        if (result.error) return res.status(400).json({ success: false, error: 'Erreur fournisseur : ' + result.error });
-        if (!result.order) return res.status(400).json({ success: false, error: 'Commande non confirmée par le fournisseur.' });
-        providerOrderId = result.order;
-      } else if (provider === 'smmwiz') {
-        const type = (service.type || 'default').toLowerCase();
-        if (type !== 'default' && type !== 'package') {
-          return res.status(400).json({ success: false, error: "Ce type de service n'est pas encore supporté par l'API publique." });
-        }
-        const params = { action: 'add', service: providerServiceId, link };
-        if (type === 'default') params.quantity = qty;
-        const result = await callSmmWiz(params);
         if (result.error) return res.status(400).json({ success: false, error: 'Erreur fournisseur : ' + result.error });
         if (!result.order) return res.status(400).json({ success: false, error: 'Commande non confirmée par le fournisseur.' });
         providerOrderId = result.order;
@@ -345,6 +339,11 @@ module.exports = function createPublicRouter(deps) {
           balance: newBalance,
           totalOrders: admin.firestore.FieldValue.increment(1),
           totalSpent: admin.firestore.FieldValue.increment(cost),
+          adminOrderCount: admin.firestore.FieldValue.increment(1),
+          adminTotalSpent: admin.firestore.FieldValue.increment(cost),
+          adminTotalProfit: admin.firestore.FieldValue.increment(estimatedProfitXAF),
+          adminLastOrderAt: admin.firestore.FieldValue.serverTimestamp(),
+          adminLastOrderAtMs: Date.now(),
         });
 
         const orderRef = db.collection('autoOrders').doc();
@@ -355,11 +354,15 @@ module.exports = function createPublicRouter(deps) {
           providerOrderId,
           serviceId: parseInt(providerServiceId, 10) || 0,
           serviceName: service.name,
-          platform, link, quantity: qty, priceXAF: cost,
+          platform, link, quantity: finalQuantity, priceXAF: cost,
+          listPriceXAF: cost, originalCost: cost, finalPriceXAF: cost, chargedAmountXAF: cost,
+          totalCost: cost, providerCostXAF, supplierCostXAF: providerCostXAF,
+          estimatedProfitXAF, providerMultiplier, pricingMode,
+          profitCalculationVersion: 2, resellerDiscountAmount: 0, resellerDiscountRate: 0,
           status: 'En attente',
           createdAt: admin.firestore.FieldValue.serverTimestamp(),
           providerStartCount: 0,
-          providerRemains: qty,
+          providerRemains: finalQuantity,
           refunded: false,
           source: 'public_api',
         });
@@ -376,7 +379,7 @@ module.exports = function createPublicRouter(deps) {
         success: true,
         order_id: finalOrderId,
         service: service.name,
-        quantity: qty,
+        quantity: finalQuantity,
         price: cost,
         currency: 'XAF',
         balance: Math.round(newBalance),

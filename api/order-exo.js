@@ -1,6 +1,9 @@
 // api/order-exo.js
 
 import admin from 'firebase-admin';
+import orderPricing from '../order-pricing.cjs';
+
+const { calculateOrderFinancials, getResellerTier, getUtcIsoWeekKey } = orderPricing;
 
 if (!admin.apps.length) {
     admin.initializeApp({
@@ -37,7 +40,8 @@ export default async function handler(req, res) {
     }
 
     try {
-        const isResellerOrder = Boolean(req.body?.isResellerOrder);
+        const isGuestOrder = Boolean(req.body?.isGuest);
+        const isResellerOrder = !isGuestOrder && Boolean(req.body?.isResellerOrder);
         const availabilityKey = isResellerOrder ? 'order_reseller' : 'order_standard';
         const availabilityDoc = await db.collection('platformSettings').doc('availability').get();
         const availabilityItems = availabilityDoc.exists ? (availabilityDoc.data()?.items || {}) : {};
@@ -102,6 +106,24 @@ export default async function handler(req, res) {
 
         const userData = userDoc.data();
         if (isResellerOrder && userData.isReseller !== true) return res.status(403).json({ success: false, error: 'Cette commande est réservée aux comptes revendeurs.' });
+
+        // Les commandes historiques sont comptées côté serveur lors de la première
+        // commande après migration. Le taux envoyé par le navigateur est ignoré.
+        let knownResellerOrderCount = null;
+        if (isResellerOrder) {
+            const storedCount = Number(userData.resellerOrderCount);
+            if (Number.isSafeInteger(storedCount) && storedCount >= 0) {
+                knownResellerOrderCount = storedCount;
+            } else {
+                const history = await db.collection('commandes').where('userId', '==', uid).get();
+                knownResellerOrderCount = history.docs.filter(doc => {
+                    const row = doc.data() || {};
+                    return row.isResellerOrder === true ||
+                        /reseller|revendeur/i.test(String(row.orderType || row.type || ''));
+                }).length;
+            }
+        }
+
         let currentBalance = Number(userData.balance || 0);
 
         const url = 'https://exosupplier.com/api/v2';
@@ -144,7 +166,8 @@ export default async function handler(req, res) {
         const PROFIT_MULTIPLIER = Number(process.env.EXO_PROFIT_MULTIPLIER) || 1.51;
         const rate = Number(service.rate);
         if (!Number.isFinite(rate) || rate <= 0) return res.status(503).json({ success: false, error: 'Tarif du service indisponible.' });
-        const priceXAFPer1000 = Math.round(rate * EXCHANGE_RATE_USD_TO_XAF * PROFIT_MULTIPLIER);
+
+        const pricingMode = isPackage ? 'package' : (isPerUnit ? 'per_unit' : 'per_1000');
         const commentLines = Array.isArray(comments)
             ? comments.map(value => String(value || '').trim()).filter(Boolean)
             : String(comments || '').split(/\r?\n/).map(value => value.trim()).filter(Boolean);
@@ -158,18 +181,19 @@ export default async function handler(req, res) {
         if (typeof link !== 'string' || !/^https?:\/\//i.test(link) || link.length > 800) {
             return res.status(400).json({ success: false, error: 'Lien invalide.' });
         }
-        const baseCost = isPackage
-            ? priceXAFPer1000
-            : (isPerUnit ? priceXAFPer1000 * finalQuantity : Math.round(priceXAFPer1000 * finalQuantity / 1000));
-        const resellerDiscountRate = isResellerOrder
-            ? Math.min(99, Math.max(0, Number(userData.discountRate || 5)))
-            : 0;
-        const resellerDiscountAmount = isResellerOrder
-            ? Math.round(baseCost * resellerDiscountRate / 100)
-            : 0;
-        const cost = baseCost - resellerDiscountAmount;
-        const unitPrice = Math.round(cost / finalQuantity);
-        if (!Number.isSafeInteger(cost) || cost <= 0) return res.status(503).json({ success: false, error: 'Impossible de calculer le tarif du service.' });
+
+        const resellerTierPreview = getResellerTier(isResellerOrder ? (knownResellerOrderCount || 0) : 0);
+        let orderFinancials = calculateOrderFinancials({
+            rate, exchangeRate: EXCHANGE_RATE_USD_TO_XAF, multiplier: PROFIT_MULTIPLIER,
+            quantity: finalQuantity, pricingMode,
+            discountRate: isResellerOrder ? resellerTierPreview.discountRate : 0,
+        });
+        let baseCost = orderFinancials.listPriceXAF;
+        let resellerDiscountRate = orderFinancials.resellerDiscountRate;
+        let resellerDiscountAmount = orderFinancials.resellerDiscountAmount;
+        let cost = orderFinancials.finalPriceXAF;
+        let unitPrice = Math.round(cost / finalQuantity);
+
         let exactCustomerPrice = cost;
         let profitForReseller = 0;
 
@@ -217,6 +241,10 @@ export default async function handler(req, res) {
 
         let finalFormattedOrderId;
         let newBalance;
+        let resellerOrderCountAtOrder = null;
+        let nextResellerTier = null;
+        let resellerWeeklyOrdersAfter = null;
+        let resellerWeekKeyAtOrder = null;
         const orderAuditRef = db.collection('adminOperationLogs').doc();
 
         // --- MISE À JOUR SÉCURISÉE DE LA BASE DE DONNÉES ---
@@ -227,9 +255,36 @@ export default async function handler(req, res) {
             const counterDoc = await transaction.get(counterRef);
             const currentUserDoc = await transaction.get(currentUserRef);
 
-            const balanceInTransaction = currentUserDoc.data().balance || 0;
+            const freshUserData = currentUserDoc.data() || {};
+            const balanceInTransaction = Number(freshUserData.balance || 0);
+
+            if (isResellerOrder) {
+                const storedCount = Number(freshUserData.resellerOrderCount);
+                const countBeforeOrder = Number.isSafeInteger(storedCount) && storedCount >= 0
+                    ? storedCount
+                    : Math.max(0, Number(knownResellerOrderCount) || 0);
+                const tierAtOrder = getResellerTier(countBeforeOrder);
+                orderFinancials = calculateOrderFinancials({
+                    rate, exchangeRate: EXCHANGE_RATE_USD_TO_XAF, multiplier: PROFIT_MULTIPLIER,
+                    quantity: finalQuantity, pricingMode, discountRate: tierAtOrder.discountRate,
+                });
+                baseCost = orderFinancials.listPriceXAF;
+                resellerDiscountRate = orderFinancials.resellerDiscountRate;
+                resellerDiscountAmount = orderFinancials.resellerDiscountAmount;
+                cost = orderFinancials.finalPriceXAF;
+                unitPrice = Math.round(cost / finalQuantity);
+                resellerOrderCountAtOrder = countBeforeOrder + 1;
+                nextResellerTier = getResellerTier(resellerOrderCountAtOrder);
+
+                resellerWeekKeyAtOrder = getUtcIsoWeekKey(new Date());
+                const weeklyBefore = freshUserData.resellerWeekKey === resellerWeekKeyAtOrder
+                    ? Math.max(0, Number(freshUserData.resellerWeeklyOrders) || 0)
+                    : 0;
+                resellerWeeklyOrdersAfter = weeklyBefore + 1;
+            }
+
             if (balanceInTransaction < cost) {
-                throw new Error("Solde revendeur devenu insuffisant pendant le traitement.");
+                throw new Error("Solde insuffisant pour traiter cette commande avec le tarif revendeur actualisé.");
             }
 
             if (isGuest && storeId && customerEmail) {
@@ -268,7 +323,25 @@ export default async function handler(req, res) {
             const detectedPlatform = detectPlatform(service.name, link);
 
             transaction.set(counterRef, { lastId: nextOrderId }, { merge: true });
-            transaction.update(currentUserRef, { balance: newBalance });
+            const userUpdates = {
+                balance: newBalance,
+                totalOrders: admin.firestore.FieldValue.increment(1),
+                totalSpent: admin.firestore.FieldValue.increment(cost),
+                adminOrderCount: admin.firestore.FieldValue.increment(1),
+                adminTotalSpent: admin.firestore.FieldValue.increment(cost),
+                adminTotalProfit: admin.firestore.FieldValue.increment(orderFinancials.estimatedProfitXAF),
+                adminLastOrderAt: admin.firestore.FieldValue.serverTimestamp(),
+                adminLastOrderAtMs: Date.now(),
+            };
+            if (isResellerOrder) {
+                userUpdates.resellerOrderCount = resellerOrderCountAtOrder;
+                userUpdates.resellerLevel = nextResellerTier.level;
+                userUpdates.discountRate = nextResellerTier.discountRate;
+                userUpdates.totalSavings = admin.firestore.FieldValue.increment(resellerDiscountAmount);
+                userUpdates.resellerWeekKey = resellerWeekKeyAtOrder;
+                userUpdates.resellerWeeklyOrders = resellerWeeklyOrdersAfter;
+            }
+            transaction.update(currentUserRef, userUpdates);
 
             const newOrderRef = db.collection('commandes').doc(); 
             transaction.set(newOrderRef, {
@@ -281,10 +354,26 @@ export default async function handler(req, res) {
                 link: link,
                 quantity: finalQuantity,
                 cost: cost,
-                originalCost: baseCost,
+                totalCost: cost,
+                amount: cost,
+                priceXAF: cost,
+                originalCost: orderFinancials.listPriceXAF,
+                listPriceXAF: orderFinancials.listPriceXAF,
+                finalPriceXAF: cost,
+                chargedAmountXAF: cost,
+                providerCostXAF: orderFinancials.providerCostXAF,
+                supplierCostXAF: orderFinancials.providerCostXAF,
+                estimatedProfitXAF: orderFinancials.estimatedProfitXAF,
+                profitMarginPct: orderFinancials.profitMarginPct,
+                profitMarkupPct: orderFinancials.profitMarkupPct,
+                providerMultiplier: PROFIT_MULTIPLIER,
+                profitCalculationVersion: 2,
+                pricingMode: orderFinancials.pricingMode,
                 resellerDiscountAmount: resellerDiscountAmount,
                 resellerDiscountRate: resellerDiscountRate,
-                unitPrice: unitPrice, 
+                resellerOrderCountAtCreation: resellerOrderCountAtOrder,
+                resellerLevelAtCreation: resellerOrderCountAtOrder === null ? null : getResellerTier(Math.max(0, resellerOrderCountAtOrder - 1)).level,
+                unitPrice: unitPrice,
                 status: 'En attente',
                 isRefunded: false, 
                 date: admin.firestore.FieldValue.serverTimestamp(),
@@ -309,7 +398,15 @@ export default async function handler(req, res) {
             orderId: finalFormattedOrderId, 
             newBalance: newBalance,
             savings: resellerDiscountAmount,
-            discountRate: resellerDiscountRate 
+            appliedDiscountRate: resellerDiscountRate,
+            discountRate: nextResellerTier?.discountRate ?? resellerDiscountRate,
+            nextDiscountRate: nextResellerTier?.discountRate ?? resellerDiscountRate,
+            resellerOrderCount: resellerOrderCountAtOrder,
+            resellerLevel: nextResellerTier?.level || null,
+            resellerWeeklyOrders: resellerWeeklyOrdersAfter,
+            listPriceXAF: orderFinancials.listPriceXAF,
+            providerCostXAF: orderFinancials.providerCostXAF,
+            estimatedProfitXAF: orderFinancials.estimatedProfitXAF 
         });
 
     } catch (error) {

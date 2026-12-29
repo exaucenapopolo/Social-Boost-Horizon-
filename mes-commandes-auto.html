@@ -765,10 +765,10 @@
           const delivered     = Math.max(0, quantity - remains);
           const progressPct   = quantity > 0 ? Math.min(100, Math.round((delivered / quantity) * 100)) : 0;
           const status        = order.status || 'En attente';
-          const canRefill     = !['Completed','Canceled','Terminé','Annulé'].includes(status);
+          const canRefill     = !['Completed','Canceled','Terminé','Annulé'].includes(status) && !['smmgen','smmwiz'].includes(String(order.provider || '').toLowerCase());
           const provider      = order.provider || 'mtp';
-          const providerBadge = provider === 'smmgen' ? 'S' : 'M';
-          const providerClass = provider === 'smmgen' ? 'provider-s' : 'provider-m';
+          const providerBadge = ['smmgen','smmwiz'].includes(provider.toLowerCase()) ? 'H' : 'M';
+          const providerClass = ['smmgen','smmwiz'].includes(provider.toLowerCase()) ? 'provider-s' : 'provider-m';
 
           return `
             <div class="order-card" data-aos="fade-up">
@@ -855,9 +855,8 @@
           notify('Vérification du statut...', 'info');
           const idToken  = await auth.currentUser.getIdToken();
           const provider = getOrderProvider(orderId);
-          const endpoint = provider === 'smmgen'
-            ? `${BACKEND_URL}/api/smmgen/order-status/${orderId}`
-            : `${BACKEND_URL}/api/mtp/order-status/${orderId}`;
+          if (['smmgen','smmwiz'].includes(String(provider).toLowerCase())) throw new Error('Le suivi de cette ancienne commande n’est plus disponible. Son historique reste consultable.');
+          const endpoint = `${BACKEND_URL}/api/mtp/order-status/${orderId}`;
           const response = await fetch(endpoint, { headers: { 'Authorization': `Bearer ${idToken}` } });
           const data     = await response.json();
           if (!data.success) throw new Error(data.error || 'Erreur');
@@ -873,9 +872,8 @@
           notify('Refill en cours...', 'info');
           const idToken  = await auth.currentUser.getIdToken();
           const provider = getOrderProvider(orderId);
-          const endpoint = provider === 'smmgen'
-            ? `${BACKEND_URL}/api/smmgen/refill`
-            : `${BACKEND_URL}/api/mtp/refill`;
+          if (['smmgen','smmwiz'].includes(String(provider).toLowerCase())) throw new Error('Le refill est désactivé pour cette ancienne commande.');
+          const endpoint = `${BACKEND_URL}/api/mtp/refill`;
           const response = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type':'application/json', 'Authorization':`Bearer ${idToken}` },
@@ -895,9 +893,8 @@
           notify('Annulation en cours...', 'info');
           const idToken  = await auth.currentUser.getIdToken();
           const provider = getOrderProvider(orderId);
-          const endpoint = provider === 'smmgen'
-            ? `${BACKEND_URL}/api/smmgen/cancel`
-            : `${BACKEND_URL}/api/mtp/cancel`;
+          if (['smmgen','smmwiz'].includes(String(provider).toLowerCase())) throw new Error('L’annulation automatique est désactivée pour cette ancienne commande. Contactez le support si nécessaire.');
+          const endpoint = `${BACKEND_URL}/api/mtp/cancel`;
           const response = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type':'application/json', 'Authorization':`Bearer ${idToken}` },

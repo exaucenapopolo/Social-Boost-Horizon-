@@ -548,8 +548,6 @@ textarea.msg-area:focus{border-color:var(--gold)}
           <div class="stat-block"><div class="stat-label">MTP</div><div class="stat-value blue sm" id="multMTP">—</div></div>
           <div class="stat-block"><div class="stat-label">EXO</div><div class="stat-value gold sm" id="multEXO">—</div></div>
           <div class="stat-block"><div class="stat-label">AfriqueBoost</div><div class="stat-value red sm" id="multAFB">—</div></div>
-          <div class="stat-block"><div class="stat-label">SMMWiz</div><div class="stat-value sm" id="multSMMWiz" style="color:var(--purple);">—</div></div>
-          <div class="stat-block"><div class="stat-label">SMMGen</div><div class="stat-value sm" id="multSMMGen" style="color:var(--purple);">—</div></div>
         </div>
       </section>
       </div>
@@ -597,8 +595,6 @@ textarea.msg-area:focus{border-color:var(--gold)}
               <option value="MTP">MTP</option>
               <option value="EXO">EXO</option>
               <option value="AfriqueBoost">AfriqueBoost</option>
-              <option value="SMMWiz">SMMWiz</option>
-              <option value="SMMGen">SMMGen</option>
             </select>
           </div>
           <div class="filter-group" style="margin-left:auto;">
@@ -645,15 +641,15 @@ textarea.msg-area:focus{border-color:var(--gold)}
         <div class="filter-bar">
           <div class="filter-group"><label>Recherche</label><input id="orderSearch" type="text" placeholder="ID, service…" oninput="filterOrders()" style="min-width:180px;"></div>
           <div class="filter-group"><label>Statut</label><select id="orderStatusFilter" onchange="refreshOrdersView()"><option value="all">Tous</option><option>En attente</option><option>En cours</option><option>Terminé</option><option>Terminée</option><option>Annulé</option><option>Annulée</option><option>Partiel</option><option>Échouée</option></select></div>
-          <div class="filter-group"><label>Fournisseur</label><select id="orderProviderFilter" onchange="refreshOrdersView()"><option value="all">Tous</option><option value="mtp">MTP</option><option value="exo">EXO</option><option value="afriqueboost">AfriqueBoost</option><option value="smmwiz">SMMWiz</option><option value="smmgen">SMMGen</option></select></div>
+          <div class="filter-group"><label>Fournisseur</label><select id="orderProviderFilter" onchange="refreshOrdersView()"><option value="all">Tous</option><option value="mtp">MTP</option><option value="exo">EXO</option><option value="afriqueboost">AfriqueBoost</option></select></div>
           <div class="filter-group date-range"><label>Du</label><input type="date" id="orderDateStart" onchange="refreshOrdersView()"></div>
           <div class="filter-group date-range"><label>Au</label><input type="date" id="orderDateEnd" onchange="refreshOrdersView()"></div>
           <button class="btn btn-outline btn-sm" onclick="clearOrderDates()" title="Réinitialiser"><i class="fas fa-undo"></i></button>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Date</th><th>Référence</th><th>Client</th><th>Fournisseur</th><th>Service</th><th>Qté</th><th>Payé</th><th>Coût</th><th>Marge</th><th>Statut</th><th></th></tr></thead>
-            <tbody id="ordersBody"><tr><td colspan="11" class="loading">Ouvrez cette vue pour charger les commandes.</td></tr></tbody>
+            <thead><tr><th>Date</th><th>Référence</th><th>Client</th><th>Fournisseur</th><th>Service</th><th>Qté</th><th>Tarif catalogue</th><th>Remise</th><th>Multiplicateur</th><th>Payé</th><th>Coût fournisseur</th><th>Marge réelle estimée</th><th>Statut</th><th></th></tr></thead>
+            <tbody id="ordersBody"><tr><td colspan="14" class="loading">Ouvrez cette vue pour charger les commandes.</td></tr></tbody>
           </table>
         </div>
         <div class="stats-bar" id="ordersStats"></div>
@@ -814,7 +810,7 @@ textarea.msg-area:focus{border-color:var(--gold)}
           <div class="filter-group"><label>Fournisseur</label>
             <select id="serviceFilter" onchange="renderServices()">
               <option value="all">Tous</option><option value="MTP">MTP</option><option value="EXO">EXO</option>
-              <option value="AfriqueBoost">AfriqueBoost</option><option value="SMMWiz">SMMWiz</option><option value="SMMGen">SMMGen</option>
+              <option value="AfriqueBoost">AfriqueBoost</option>
             </select>
           </div>
           <div class="filter-group"><label>Nom</label><input type="text" id="serviceSearch" placeholder="Rechercher…" oninput="renderServices()" style="min-width:160px;"></div>
@@ -2536,7 +2532,7 @@ function renderOverviewData(s){
     if(!entries.length){breakdownEl.innerHTML='<div class="stat-block"><div class="stat-label">Aucune commande</div><div class="stat-value">0</div></div>';}
     else{breakdownEl.innerHTML=entries.map(([k,v])=>`<div class="stat-block"><div class="stat-label">${esc(labels[k]||k)}</div><div class="stat-value">${Number(v).toLocaleString('fr-FR')}</div><div class="stat-sub">${esc(k)}</div></div>`).join('');}
   }
-  if(s.multipliers){put('multMTP','×'+(s.multipliers.MTP??'—'));put('multEXO','×'+(s.multipliers.EXO??'—'));put('multAFB','×'+(s.multipliers.AfriqueBoost??'—'));put('multSMMGen','×'+(s.multipliers.SMMGen??'—'));put('multSMMWiz','×'+(s.multipliers.SMMWiz??'—'));}
+  if(s.multipliers){put('multMTP','×'+(s.multipliers.MTP??'—'));put('multEXO','×'+(s.multipliers.EXO??'—'));put('multAFB','×'+(s.multipliers.AfriqueBoost??'—'));}
 }
 async function loadOrdersForDate(){
   const picker=document.getElementById('overviewDatePicker');const result=document.getElementById('ordersForDateResult');
@@ -2768,7 +2764,7 @@ async function loadOrders(reset=false,force=false){
   if(ordersLoading)return;
   ordersLoading=true;
   const tb=document.getElementById('ordersBody');
-  if(reset){allOrders=[];orderOffset=0;tb.innerHTML='<tr><td colspan="11" class="loading"><i class="fas fa-circle-notch"></i> Chargement…</td></tr>';}
+  if(reset){allOrders=[];orderOffset=0;tb.innerHTML='<tr><td colspan="14" class="loading"><i class="fas fa-circle-notch"></i> Chargement…</td></tr>';}
   try{
     const params=new URLSearchParams({limit:'30',offset:String(orderOffset)});
     const provider=document.getElementById('orderProviderFilter')?.value||'all';if(provider!=='all')params.set('provider',provider);
@@ -2782,7 +2778,7 @@ async function loadOrders(reset=false,force=false){
     orderOffset+=incoming.length;ordersHasMore=!!d.hasMore;ordersLoadedAt=Date.now();
     renderOrders();
     document.getElementById('ordersMoreBtn').style.display=ordersHasMore?'inline-flex':'none';
-  }catch(e){tb.innerHTML=`<tr><td colspan="11" class="loading">Erreur : ${esc(e.message)}</td></tr>`;showError('Commandes : '+e.message);}
+  }catch(e){tb.innerHTML=`<tr><td colspan="14" class="loading">Erreur : ${esc(e.message)}</td></tr>`;showError('Commandes : '+e.message);}
   finally{ordersLoading=false;}
 }
 function loadMoreOrders(){loadOrders(false);}
@@ -2791,10 +2787,13 @@ function renderOrders(){
   const q=(document.getElementById('orderSearch')?.value||'').toLowerCase().trim();
   const list=allOrders.filter(o=>{if(!q)return true;return [o.orderId,o.userId,o.userName,o.userEmail,o.serviceName,o.provider,o.collection,o.status].filter(Boolean).join(' ').toLowerCase().includes(q);});
   const tb=document.getElementById('ordersBody');tb.innerHTML='';
-  if(!list.length){tb.innerHTML=`<tr><td colspan="11" class="loading">${q?'Aucune commande pour ces critères.':'Aucune commande chargée.'}</td></tr>`;}
+  if(!list.length){tb.innerHTML=`<tr><td colspan="14" class="loading">${q?'Aucune commande pour ces critères.':'Aucune commande chargée.'}</td></tr>`;}
   list.forEach(o=>{
     const tr=document.createElement('tr');
-    tr.innerHTML=`<td style="white-space:nowrap;font-size:.78rem;color:var(--text-muted);">${esc(formatDate(o.createdAt))}</td><td><strong>${esc(o.orderId||o.id)}</strong></td><td><strong>${esc(o.userName||'Client inconnu')}</strong>${o.userId?`<br><small style="color:var(--text-dim);">${esc(o.userEmail||'')}</small>`:''}</td><td><span class="badge badge-mtp">${esc(o.provider||'—')}</span><br><small style="color:var(--text-dim);font-size:.7rem;">${esc(o.collection||'')}</small></td><td>${esc(o.serviceName||'Service')}<br><small style="color:var(--text-dim);">${esc(o.platform||'')}</small></td><td>${Number(o.quantity||0).toLocaleString('fr-FR')}</td><td style="white-space:nowrap;font-weight:600;">${o.amount==null?'—':Number(o.amount).toLocaleString('fr-FR')+' FCFA'}${o.refunded?'<br><small class="kpi-warning">Remboursée</small>':''}</td><td style="white-space:nowrap;">${o.providerCostXAF==null?'—':Number(o.providerCostXAF).toLocaleString('fr-FR')+' FCFA'}${o.providerCostEstimated?'<br><small style="color:var(--text-dim);">estimé</small>':''}</td><td style="white-space:nowrap;">${o.grossProfitXAF==null?'—':Number(o.grossProfitXAF).toLocaleString('fr-FR')+' FCFA'}${o.profitMarginPct==null?'':`<br><small>${Number(o.profitMarginPct).toLocaleString('fr-FR')} %</small>`}${o.profitEstimated?'<br><small style="color:var(--text-dim);">estimée</small>':''}</td><td>${esc(o.status||'Inconnu')}</td><td><div class="action-row"><button class="btn btn-blue btn-sm" title="Vérifier le statut" onclick="verifyOrderStatus('${escAttr(o.collection||'')}', '${escAttr(o.id)}')"><i class="fas fa-rotate"></i></button><button class="btn btn-outline btn-sm" title="Fiche" ${!o.userId?'disabled':''} onclick="openCustomerDetail('${escAttr(o.userId||'')}')"><i class="fas fa-user"></i></button>${o.userId?`<button class="btn btn-gold btn-sm" title="Email" onclick="sendCustomerEmail('${escAttr(o.userId)}','${escAttr(o.userName||'')}','','order_feedback')"><i class="fas fa-envelope"></i></button>`:''}${o.link?`<a class="btn btn-outline btn-sm" href="${escAttr(o.link)}" target="_blank" rel="noopener" title="Ouvrir"><i class="fas fa-arrow-up-right-from-square"></i></a>`:''}</div></td>`;
+    const listPrice = Number(o.listPriceXAF ?? o.originalCost ?? o.originalPrice ?? o.amount ?? 0);
+    const discount = Number(o.resellerDiscountAmount || 0);
+    const discountRate = Number(o.resellerDiscountRate || 0);
+    tr.innerHTML=`<td style="white-space:nowrap;font-size:.78rem;color:var(--text-muted);">${esc(formatDate(o.createdAt))}</td><td><strong>${esc(o.orderId||o.id)}</strong></td><td><strong>${esc(o.userName||'Client inconnu')}</strong>${o.userId?`<br><small style="color:var(--text-dim);">${esc(o.userEmail||'')}</small>`:''}</td><td><span class="badge badge-mtp">${esc(o.provider||'—')}</span><br><small style="color:var(--text-dim);font-size:.7rem;">${esc(o.collection||'')}</small></td><td>${esc(o.serviceName||'Service')}<br><small style="color:var(--text-dim);">${esc(o.platform||'')}</small></td><td>${Number(o.quantity||0).toLocaleString('fr-FR')}</td><td style="white-space:nowrap;">${listPrice>0?listPrice.toLocaleString('fr-FR')+' FCFA':'—'}</td><td style="white-space:nowrap;">${discount>0?'-'+discount.toLocaleString('fr-FR')+' FCFA'+(discountRate>0?' ('+discountRate+'%)':''):'—'}</td><td style="white-space:nowrap;">${Number(o.providerMultiplier||0)>0?'×'+Number(o.providerMultiplier).toLocaleString('fr-FR',{maximumFractionDigits:2}):'—'}</td><td style="white-space:nowrap;font-weight:600;">${o.amount==null?'—':Number(o.amount).toLocaleString('fr-FR')+' FCFA'}${o.refunded?'<br><small class="kpi-warning">Remboursée</small>':''}</td><td style="white-space:nowrap;">${o.providerCostXAF==null?'—':Number(o.providerCostXAF).toLocaleString('fr-FR')+' FCFA'}${o.providerCostEstimated?'<br><small style="color:var(--text-dim);">estimé</small>':''}</td><td style="white-space:nowrap;">${o.grossProfitXAF==null?'—':Number(o.grossProfitXAF).toLocaleString('fr-FR')+' FCFA'}${o.profitMarginPct==null?'':`<br><small>${Number(o.profitMarginPct).toLocaleString('fr-FR')} %</small>`}${o.profitEstimated?'<br><small style="color:var(--text-dim);">estimée</small>':''}</td><td>${esc(o.status||'Inconnu')}</td><td><div class="action-row"><button class="btn btn-blue btn-sm" title="Vérifier le statut" onclick="verifyOrderStatus('${escAttr(o.collection||'')}', '${escAttr(o.id)}')"><i class="fas fa-rotate"></i></button><button class="btn btn-outline btn-sm" title="Fiche" ${!o.userId?'disabled':''} onclick="openCustomerDetail('${escAttr(o.userId||'')}')"><i class="fas fa-user"></i></button>${o.userId?`<button class="btn btn-gold btn-sm" title="Email" onclick="sendCustomerEmail('${escAttr(o.userId)}','${escAttr(o.userName||'')}','','order_feedback')"><i class="fas fa-envelope"></i></button>`:''}${o.link?`<a class="btn btn-outline btn-sm" href="${escAttr(o.link)}" target="_blank" rel="noopener" title="Ouvrir"><i class="fas fa-arrow-up-right-from-square"></i></a>`:''}</div></td>`;
     tb.appendChild(tr);
   });
   const total=list.reduce((sum,o)=>sum+(o.amount==null?0:Number(o.amount)),0);
@@ -4601,7 +4600,7 @@ async function exportOrdersPDF(){
   if(!allOrders.length){alert('Aucune commande.');return;}
   const{jsPDF}=window.jspdf;const doc=new jsPDF({orientation:'landscape'});
   const startY=await addBrandHeader(doc,'Rapport Commandes',`Généré le ${new Date().toLocaleString('fr-FR')} · ${allOrders.length} commande(s) affichée(s)`);
-  doc.autoTable({head:[['Date','Référence','Client','Fournisseur','Service','Qté','Montant','Coût','Marge','Statut']],body:allOrders.map(o=>[formatDate(o.createdAt),o.orderId||o.id||'—',o.userName||o.userEmail||'—',o.provider||'—',(o.serviceName||'—').substring(0,35),Number(o.quantity||0).toLocaleString('fr-FR'),o.amount==null?'—':fcfa(o.amount),o.providerCostXAF==null?'—':fcfa(o.providerCostXAF),o.grossProfitXAF==null?'—':fcfa(o.grossProfitXAF),o.status||'—']),startY,margin:{top:startY,bottom:19},theme:'striped',headStyles:{fillColor:[10,22,43],textColor:[255,255,255]},alternateRowStyles:{fillColor:[245,247,250]},styles:{fontSize:7.2,cellPadding:2,overflow:'linebreak'}});
+  doc.autoTable({head:[['Date','Référence','Client','Fournisseur','Service','Qté','Tarif catalogue','Remise','Multiplicateur','Montant','Coût fournisseur','Marge','Statut']],body:allOrders.map(o=>[formatDate(o.createdAt),o.orderId||o.id||'—',o.userName||o.userEmail||'—',o.provider||'—',(o.serviceName||'—').substring(0,35),Number(o.quantity||0).toLocaleString('fr-FR'),fcfa(o.listPriceXAF??o.originalCost??o.amount??0),Number(o.resellerDiscountAmount||0)>0?'-'+fcfa(o.resellerDiscountAmount):'—',Number(o.providerMultiplier||0)>0?'×'+Number(o.providerMultiplier).toLocaleString('fr-FR',{maximumFractionDigits:2}):'—',o.amount==null?'—':fcfa(o.amount),o.providerCostXAF==null?'—':fcfa(o.providerCostXAF),o.grossProfitXAF==null?'—':fcfa(o.grossProfitXAF),o.status||'—']),startY,margin:{top:startY,bottom:19},theme:'striped',headStyles:{fillColor:[10,22,43],textColor:[255,255,255]},alternateRowStyles:{fillColor:[245,247,250]},styles:{fontSize:7.2,cellPadding:2,overflow:'linebreak'}});
   addFooter(doc);doc.save(`commandes_sbh_${new Date().toISOString().slice(0,10)}.pdf`);showToast('PDF commandes généré.');
 }
 async function exportDepositsPDF(){
@@ -4640,7 +4639,7 @@ async function exportFinancialsPDF(){
 async function exportServicesPDF(){
   if(!allServices.length){alert('Aucun service.');return;}
   const{jsPDF}=window.jspdf;const doc=new jsPDF();const m=currentMultipliers||{};
-  const startY=await addBrandHeader(doc,'Catalogue des Services',`Multiplicateurs : MTP ×${m.MTP??'?'} · EXO ×${m.EXO??'?'} · AFB ×${m.AfriqueBoost??'?'} · SMMGen ×${m.SMMGen??'?'} · ${new Date().toLocaleString('fr-FR')}`);
+  const startY=await addBrandHeader(doc,'Catalogue des Services',`Multiplicateurs : MTP ×${m.MTP??'?'} · EXO ×${m.EXO??'?'} · AFB ×${m.AfriqueBoost??'?'} · ${new Date().toLocaleString('fr-FR')}`);
   doc.autoTable({head:[['ID','Fournisseur','Nom','Coût','Prix final','Bénéfice','Marge']],body:allServices.slice(0,200).map(s=>[s.id,s.provider,s.name.substring(0,40),fcfa(s.providerCost),fcfa(s.finalPrice),`+${fcfa(s.profit)}`,`${s.profitMargin}%`]),startY,margin:{top:startY,bottom:19},theme:'striped',headStyles:{fillColor:[10,22,43],textColor:[255,255,255]},alternateRowStyles:{fillColor:[245,247,250]},styles:{fontSize:7.5,cellPadding:2.5}});
   addFooter(doc);doc.save('Services_SBH.pdf');showToast('PDF services généré.');
 }

@@ -2,6 +2,8 @@ const express = require('express');
 const cors    = require('cors');
 const admin   = require('firebase-admin');
 const crypto  = require('crypto');
+const orderPricing = require('../order-pricing.cjs');
+const { calculateOrderFinancials, getResellerTier, getUtcIsoWeekKey, normalizePricingMode } = orderPricing;
 
 const { sendWelcomeEmail, sendPartnershipEmail, sendAdminUserMessage, sendAdminUserMessages, sendRechargeClaimAdminAlert, sendRechargeClaimDecisionEmail, sendRechargeEmail } = require('./email-service.js');
 
@@ -556,7 +558,9 @@ app.get('/api/price-simulator/catalog', async (req, res) => {
       catalog = await _publicPriceCatalogInFlight;
     }
 
-    let resellerDiscountRate = 5;
+    let resellerDiscountRate = 0;
+    let resellerOrderCount = 0;
+    let resellerLevel = 'Initial';
     let personalizedDiscount = false;
     const authorization = String(req.headers.authorization || '');
     if (authorization.startsWith('Bearer ')) {
@@ -565,8 +569,19 @@ app.get('/api/price-simulator/catalog', async (req, res) => {
         const userSnapshot = await db.collection('users').doc(decoded.uid).get();
         const userData = userSnapshot.exists ? userSnapshot.data() || {} : {};
         if (userData.isReseller === true) {
-          const savedRate = Number(userData.discountRate || 5);
-          resellerDiscountRate = Math.min(99, Math.max(0, Number.isFinite(savedRate) ? savedRate : 5));
+          const storedCount = Number(userData.resellerOrderCount);
+          if (Number.isSafeInteger(storedCount) && storedCount >= 0) {
+            resellerOrderCount = storedCount;
+          } else {
+            const history = await db.collection('commandes').where('userId', '==', decoded.uid).get();
+            resellerOrderCount = history.docs.filter(doc => {
+              const row = doc.data() || {};
+              return row.isResellerOrder === true || /reseller|revendeur/i.test(String(row.orderType || row.type || ''));
+            }).length;
+          }
+          const tier = getResellerTier(resellerOrderCount);
+          resellerDiscountRate = tier.discountRate;
+          resellerLevel = tier.level;
           personalizedDiscount = true;
         }
       } catch (authError) {
@@ -578,6 +593,8 @@ app.get('/api/price-simulator/catalog', async (req, res) => {
       success: true,
       ...catalog,
       resellerDiscountRate,
+      resellerLevel,
+      resellerOrderCount,
       personalizedDiscount,
     });
   } catch (error) {
@@ -647,7 +664,6 @@ const AVAILABILITY_API_GATES = Object.freeze({
   '/api/ashtechpay/checkout': 'payment_ashtech',
   '/api/create-swychr': 'payment_africa',
   '/api/mtp/order': 'order_automatic',
-  '/api/smmwiz/order': 'order_automatic',
   '/api/afriqueboost/order': 'order_advanced',
 });
 
@@ -695,14 +711,6 @@ const EXO_MULTIPLIER = 1.51;
 
 const AFRIQUEBOOST_API_URL = 'https://afriqueboost.com/api/v2';
 const AFB_MULTIPLIER       = 2.5;
-
-const SMMWIZ_API_URL      = 'https://smmwiz.com/api/v2';
-const SMMWIZ_USD_TO_XAF   = 650;
-const SMMWIZ_MULTIPLIER   = 3.5;
-
-const SMMGEN_API_URL      = 'https://my.smmgen.com/api/v2';
-const SMMGEN_USD_TO_XAF   = 650;
-const SMMGEN_MULTIPLIER   = 3.5;
 
 function detectPlatformName(serviceName, link) {
   const n = ((serviceName || '') + ' ' + (link || '')).toLowerCase();
@@ -768,26 +776,6 @@ async function callAfriqueBoost(params) {
   return res.json();
 }
 
-async function callSmmWiz(params) {
-  if (!process.env.SMMWIZ_API_KEY) throw new Error('SMMWIZ_API_KEY non définie.');
-  const body = new URLSearchParams({ key: process.env.SMMWIZ_API_KEY, ...params });
-  const res  = await fetch(SMMWIZ_API_URL, {
-    method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-  });
-  if (!res.ok) throw new Error(`SMMWiz HTTP ${res.status}`);
-  return res.json();
-}
-
-async function callSmmGen(params) {
-  if (!process.env.SMMGEN_API_KEY) throw new Error('SMMGEN_API_KEY non définie.');
-  const body = new URLSearchParams({ key: process.env.SMMGEN_API_KEY, ...params });
-  const res  = await fetch(SMMGEN_API_URL, {
-    method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-  });
-  if (!res.ok) throw new Error(`SMMGen HTTP ${res.status}`);
-  return res.json();
-}
-
 let _mtpServicesCache     = null;
 let _mtpServicesCacheTime = 0;
 const MTP_CACHE_TTL = 60 * 1000;
@@ -831,20 +819,22 @@ app.post('/api/mtp/order', checkAuth, async (req, res) => {
     if (!service) return res.status(400).json({ success: false, error: 'Service introuvable ou expiré. Actualisez la liste des services.' });
     const rate = Number.parseFloat(service.rate);
     if (!Number.isFinite(rate) || rate <= 0) return res.status(503).json({ success: false, error: 'Le tarif de ce service n’est pas disponible. Actualisez la liste des services.' });
-    const providerPricePer1000XAF = Math.round(rate * MTP_USD_TO_XAF);
-    const priceXAF = Math.round(rate * MTP_USD_TO_XAF * MTP_MULTIPLIER);
-    const isPackage = String(service.type || '').toLowerCase().includes('package');
+    const pricingMode = normalizePricingMode(service.type || 'default');
+    const isPackage = pricingMode === 'package';
     const qty = isPackage ? 1 : Number(quantity);
     const minQty = Math.max(1, Number.parseInt(service.min, 10) || 1);
     const maxQty = Number.parseInt(service.max, 10) || 0;
-    if (!isPackage && (!Number.isSafeInteger(qty) || qty < minQty || (maxQty > 0 && qty > maxQty))) {
+    if (pricingMode !== 'package' && (!Number.isSafeInteger(qty) || qty < minQty || (maxQty > 0 && qty > maxQty))) {
       const limitText = 'Quantité invalide. Minimum : ' + minQty + (maxQty > 0 ? ' — Maximum : ' + maxQty : '') + '.';
       return res.status(400).json({ success: false, error: limitText });
     }
-    const cost = isPackage ? priceXAF : Math.round((priceXAF / 1000) * qty);
-    if (!Number.isSafeInteger(cost) || cost <= 0) return res.status(503).json({ success: false, error: 'Impossible de calculer le prix de ce service. Actualisez la liste des services.' });
-    const providerCostXAF = isPackage ? providerPricePer1000XAF : Math.round((providerPricePer1000XAF / 1000) * qty);
-    const estimatedProfitXAF = cost - providerCostXAF;
+    const orderFinancials = calculateOrderFinancials({
+      rate, exchangeRate: MTP_USD_TO_XAF, multiplier: MTP_MULTIPLIER,
+      quantity: qty, pricingMode, discountRate: 0,
+    });
+    const cost = orderFinancials.finalPriceXAF;
+    const providerCostXAF = orderFinancials.providerCostXAF;
+    const estimatedProfitXAF = orderFinancials.estimatedProfitXAF;
 
     const userDoc = await db.collection('users').doc(uid).get();
     if (!userDoc.exists) return res.status(404).json({ success: false, error: 'Utilisateur introuvable.' });
@@ -895,9 +885,8 @@ app.post('/api/mtp/order', checkAuth, async (req, res) => {
       const orderRef = db.collection('autoOrders').doc();
       transaction.set(orderRef, {
         orderId: finalOrderId, userId: uid, provider: 'mtp', providerOrderId: orderResult.order,
-        serviceId: parseInt(serviceId), serviceName: service.name, platform, link, quantity: qty,
-        priceXAF: cost, providerCostXAF, estimatedProfitXAF, comments: comments || '',
-        providerMultiplier: MTP_MULTIPLIER, profitCalculationVersion: 1,
+        serviceId: parseInt(serviceId), serviceName: service.name, platform, link,
+        priceXAF: cost, ...orderFinancials, comments: comments || '',
         status: 'En attente', createdAt: admin.firestore.FieldValue.serverTimestamp(),
         providerStartCount: 0, providerRemains: qty, refunded: false, refundedAmount: 0,
       });
@@ -1296,14 +1285,22 @@ app.post('/api/afriqueboost/order', checkAuth, async (req, res) => {
     const service = allServices.find(s => parseInt(s.service || s.id) === parseInt(serviceId));
     if (!service) return res.status(400).json({ success: false, error: 'Service AfriqueBoost introuvable.' });
 
-    const rateXAF = parseFloat(service.rate) || 0;
-    const providerPricePer1000XAF = Math.round(rateXAF);
-    const priceXAF = Math.round(rateXAF * AFB_MULTIPLIER);
-    const qty = parseInt(quantity);
-    const isPackage = (service.type || '').toLowerCase().includes('package');
-    const cost = isPackage ? priceXAF : Math.round((priceXAF / 1000) * qty);
-    const providerCostXAF = isPackage ? providerPricePer1000XAF : Math.round((providerPricePer1000XAF / 1000) * qty);
-    const estimatedProfitXAF = cost - providerCostXAF;
+    const rateXAF = Number.parseFloat(service.rate);
+    if (!Number.isFinite(rateXAF) || rateXAF <= 0) return res.status(503).json({ success: false, error: 'Tarif AfriqueBoost invalide.' });
+    const pricingMode = normalizePricingMode(service.type || 'default');
+    const qty = pricingMode === 'package' ? 1 : Number(quantity);
+    const minQty = Math.max(1, Number.parseInt(service.min, 10) || 1);
+    const maxQty = Number.parseInt(service.max, 10) || 0;
+    if (pricingMode !== 'package' && (!Number.isSafeInteger(qty) || qty < minQty || (maxQty > 0 && qty > maxQty))) {
+      return res.status(400).json({ success: false, error: 'Quantité invalide. Minimum : ' + minQty + (maxQty > 0 ? ' — Maximum : ' + maxQty : '') + '.' });
+    }
+    const orderFinancials = calculateOrderFinancials({
+      rate: rateXAF, exchangeRate: 1, multiplier: AFB_MULTIPLIER,
+      quantity: qty, pricingMode, discountRate: 0,
+    });
+    const cost = orderFinancials.finalPriceXAF;
+    const providerCostXAF = orderFinancials.providerCostXAF;
+    const estimatedProfitXAF = orderFinancials.estimatedProfitXAF;
 
     const userDoc = await db.collection('users').doc(uid).get();
     if (!userDoc.exists) return res.status(404).json({ success: false, error: 'Utilisateur introuvable.' });
@@ -1315,7 +1312,8 @@ app.post('/api/afriqueboost/order', checkAuth, async (req, res) => {
       });
     }
 
-    const orderParams = { action: 'add', service: serviceId, link, quantity: qty };
+    const orderParams = { action: 'add', service: serviceId, link };
+    if (pricingMode !== 'package') orderParams.quantity = qty;
     if (comments) orderParams.comments = comments;
     const orderResult = await callAfriqueBoost(orderParams);
 
@@ -1353,9 +1351,8 @@ app.post('/api/afriqueboost/order', checkAuth, async (req, res) => {
       const orderRef = db.collection('autoOrders').doc();
       transaction.set(orderRef, {
         orderId: finalOrderId, userId: uid, provider: 'afriqueboost', providerOrderId: orderResult.order,
-        serviceId: parseInt(serviceId), serviceName: service.name, platform, link, quantity: qty,
-        priceXAF: cost, providerCostXAF, estimatedProfitXAF, comments: comments || '',
-        providerMultiplier: AFB_MULTIPLIER, profitCalculationVersion: 1,
+        serviceId: parseInt(serviceId), serviceName: service.name, platform, link,
+        priceXAF: cost, ...orderFinancials, comments: comments || '',
         status: 'En attente', createdAt: admin.firestore.FieldValue.serverTimestamp(),
         providerStartCount: 0, providerRemains: qty, refunded: false, refundedAmount: 0,
       });
@@ -1445,797 +1442,6 @@ app.post('/api/afriqueboost/refill', checkAuth, async (req, res) => {
     await orderDoc.ref.update({ lastRefill: admin.firestore.FieldValue.serverTimestamp(), refillId: result.refill || null });
     res.json({ success: true, refillId: result.refill });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-let _smmwizServicesCache     = null;
-let _smmwizServicesCacheTime = 0;
-const SMMWIZ_CACHE_TTL = 60 * 1000;
-
-function getSmmWizPricingMode(type) {
-  const t = (type || 'Default').toLowerCase();
-  if (t === 'package') return 'package';
-  if (t === 'custom comments') return 'per_unit';
-  if (t === 'usernames') return 'per_unit';
-  if (t === 'usernames + hashtags') return 'per_unit';
-  if (t === 'hashtag scraper') return 'per_unit';
-  if (t === 'username scraper') return 'per_unit';
-  if (t === 'media / likers') return 'per_unit';
-  if (t === 'poll') return 'per_unit';
-  if (t === 'groups') return 'per_unit';
-  if (t === 'runs/interval') return 'per_1000';
-  if (t === 'traffic') return 'per_1000';
-  return 'per_1000';
-}
-
-function buildSmmWizOrderParams(service, body) {
-  const type = (service.type || 'Default').toLowerCase();
-  const params = {
-    action: 'add',
-    service: service.service || service.id,
-    link: body.link,
-  };
-
-  switch (type) {
-    case 'default':
-      params.quantity = parseInt(body.quantity) || 0;
-      break;
-    case 'package':
-      break;
-    case 'custom comments':
-      params.comments = body.comments || '';
-      break;
-    case 'usernames':
-      params.usernames = body.usernames || '';
-      break;
-    case 'usernames + hashtags':
-      params.usernames = body.usernames || '';
-      params.hashtags = body.hashtags || '';
-      break;
-    case 'hashtag scraper':
-      params.hashtag = body.hashtag || '';
-      params.quantity = parseInt(body.quantity) || 0;
-      break;
-    case 'username scraper':
-      params.username = body.username || '';
-      params.quantity = parseInt(body.quantity) || 0;
-      break;
-    case 'media / likers':
-      params.media = body.media || '';
-      params.quantity = parseInt(body.quantity) || 0;
-      break;
-    case 'poll':
-      params.answer_number = body.answer_number || '';
-      params.quantity = parseInt(body.quantity) || 0;
-      break;
-    case 'groups':
-      params.groups = body.groups || '';
-      params.quantity = parseInt(body.quantity) || 0;
-      break;
-    case 'runs/interval':
-      params.runs = body.runs || '';
-      params.interval = body.interval || '';
-      params.quantity = parseInt(body.quantity) || 0;
-      break;
-    case 'traffic':
-      params.country = body.country || '';
-      params.device = body.device || '';
-      params.type_of_traffic = body.type_of_traffic || '';
-      if (body.google_keyword) params.google_keyword = body.google_keyword;
-      if (body.referring_url) params.referring_url = body.referring_url;
-      params.quantity = parseInt(body.quantity) || 0;
-      break;
-    default:
-      params.quantity = parseInt(body.quantity) || 0;
-  }
-
-  return params;
-}
-
-function computeSmmWizCost(service, qty, pricingMode) {
-  const rate = parseFloat(service.rate) || 0;
-  const priceXAF = Math.round(rate * SMMWIZ_USD_TO_XAF * SMMWIZ_MULTIPLIER);
-
-  if (pricingMode === 'package') {
-    return priceXAF;
-  } else if (pricingMode === 'per_unit') {
-    return Math.round(priceXAF * qty);
-  } else {
-    return Math.round((priceXAF / 1000) * qty);
-  }
-}
-
-app.get('/api/smmwiz/services', async (req, res) => {
-  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  try {
-    const now = Date.now();
-    if (_smmwizServicesCache && (now - _smmwizServicesCacheTime) < SMMWIZ_CACHE_TTL) {
-      return res.json({ success: true, services: _smmwizServicesCache, cached: true });
-    }
-    const rawServices = await callSmmWiz({ action: 'services' });
-    if (!Array.isArray(rawServices)) return res.status(500).json({ success: false, error: 'Réponse SMMWiz invalide' });
-
-    const services = rawServices.map(s => {
-      const rate = parseFloat(s.rate) || 0;
-      const priceXAF = Math.round(rate * SMMWIZ_USD_TO_XAF * SMMWIZ_MULTIPLIER);
-      const type = s.type || 'Default';
-      const pricingMode = getSmmWizPricingMode(type);
-
-      return {
-        id: parseInt(s.service),
-        provider: 'smmwiz',
-        providerServiceId: parseInt(s.service),
-        name: s.name,
-        category: s.category || '',
-        type: type,
-        rate: rate,
-        min: parseInt(s.min) || 0,
-        max: parseInt(s.max) || 0,
-        refill: s.refill === true || s.refill === 'true',
-        cancel: s.cancel === true || s.cancel === 'true',
-        priceXAF: priceXAF,
-        pricingMode: pricingMode,
-        desc: s.description || null,
-      };
-    });
-
-    _smmwizServicesCache = services;
-    _smmwizServicesCacheTime = now;
-    res.json({ success: true, services });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.post('/api/smmwiz/order', checkAuth, async (req, res) => {
-  const uid = req.user.uid;
-  const { serviceId, link } = req.body;
-
-  if (!serviceId || !link) {
-    return res.status(400).json({ success: false, error: 'serviceId et link sont requis.' });
-  }
-
-  try {
-    const hasFreshSmmWizCache = Array.isArray(_smmwizServicesCache) && Date.now() - _smmwizServicesCacheTime < SMMWIZ_CACHE_TTL;
-    const allServices = hasFreshSmmWizCache ? _smmwizServicesCache : await callSmmWiz({ action: 'services' });
-    if (!Array.isArray(allServices)) return res.status(503).json({ success: false, error: 'Le catalogue des services est momentanément indisponible. Réessayez.' });
-    const service = allServices.find(s => parseInt(s.service || s.id, 10) === parseInt(serviceId, 10));
-    if (!service) {
-      return res.status(400).json({ success: false, error: 'Service SMMWiz introuvable.' });
-    }
-
-    if (service.provider && service.provider !== 'smmwiz') {
-      return res.status(400).json({ success: false, error: 'Ce service n\'appartient pas à SMMWiz.' });
-    }
-
-    const type = String(service.type || 'Default');
-    const pricingMode = getSmmWizPricingMode(type);
-
-    let qty = 0;
-    if (pricingMode === 'package') {
-      qty = 1;
-    } else if (type.toLowerCase() === 'custom comments') {
-      qty = (req.body.comments || '').split('\n').filter(l => l.trim()).length;
-    } else {
-      qty = parseInt(req.body.quantity) || 0;
-    }
-
-    if (pricingMode !== 'package') {
-      const minQty = Math.max(1, Number.parseInt(service.min, 10) || 1);
-      const maxQty = Number.parseInt(service.max, 10) || 0;
-      if (!Number.isSafeInteger(qty) || qty < minQty) return res.status(400).json({ success: false, error: 'Quantité minimale : ' + minQty });
-      if (maxQty > 0 && qty > maxQty) return res.status(400).json({ success: false, error: 'Quantité maximale : ' + maxQty });
-    }
-    const serviceRate = Number.parseFloat(service.rate);
-    if (!Number.isFinite(serviceRate) || serviceRate <= 0) return res.status(503).json({ success: false, error: 'Le tarif de ce service n’est pas disponible. Actualisez la liste des services.' });
-    const cost = computeSmmWizCost(service, qty, pricingMode);
-    if (!Number.isSafeInteger(cost) || cost <= 0) return res.status(503).json({ success: false, error: 'Impossible de calculer le prix de ce service. Actualisez la liste des services.' });
-    const providerRateXAF = Math.round((parseFloat(service.rate) || 0) * SMMWIZ_USD_TO_XAF);
-    const providerCostXAF = pricingMode === 'package'
-      ? providerRateXAF
-      : pricingMode === 'per_unit'
-        ? Math.round(providerRateXAF * qty)
-        : Math.round((providerRateXAF / 1000) * qty);
-    const estimatedProfitXAF = cost - providerCostXAF;
-
-    const userDoc = await db.collection('users').doc(uid).get();
-    if (!userDoc.exists) {
-      return res.status(404).json({ success: false, error: 'Utilisateur introuvable.' });
-    }
-
-    const currentBalance = userDoc.data().balance || 0;
-    if (currentBalance < cost) {
-      return res.status(400).json({
-        success: false,
-        error: `Solde insuffisant. Requis : ${cost.toLocaleString('fr-FR')} FCFA — Disponible : ${currentBalance.toLocaleString('fr-FR')} FCFA`,
-      });
-    }
-
-    const orderParams = buildSmmWizOrderParams(service, req.body);
-    const orderResult = await callSmmWiz(orderParams);
-
-    if (!orderResult || typeof orderResult !== 'object') return res.status(502).json({ success: false, error: 'Réponse invalide du fournisseur. Consultez votre historique avant de réessayer.' });
-    if (orderResult.error) return res.status(502).json({ success: false, error: 'Le fournisseur a refusé cette commande : ' + String(orderResult.error).slice(0, 220) });
-    if (orderResult.order === undefined || orderResult.order === null || orderResult.order === '') return res.status(502).json({ success: false, error: 'La commande n’a pas été confirmée. Consultez votre historique avant de réessayer.' });
-
-    const providerOrderId = orderResult.order;
-
-    let finalOrderId, newBalance;
-    await db.runTransaction(async (transaction) => {
-      const counterRef = db.collection('counters').doc('autoOrders');
-      const freshUserRef = db.collection('users').doc(uid);
-
-      const counterDoc = await transaction.get(counterRef);
-      const freshUserDoc = await transaction.get(freshUserRef);
-
-      const freshBalance = freshUserDoc.data().balance || 0;
-      if (freshBalance < cost) {
-        throw new Error('Solde insuffisant (vérifié pendant le traitement).');
-      }
-
-      const nextId = ((counterDoc.exists ? counterDoc.data().lastId : 0) || 0) + 1;
-      finalOrderId = `SBH-AUTO-${nextId}`;
-      newBalance = freshBalance - cost;
-      const platform = detectPlatformName(service.name || '', link);
-
-      transaction.set(counterRef, { lastId: nextId }, { merge: true });
-      transaction.update(freshUserRef, {
-        balance: newBalance,
-        totalOrders: admin.firestore.FieldValue.increment(1),
-        totalSpent: admin.firestore.FieldValue.increment(cost),
-        adminOrderCount: admin.firestore.FieldValue.increment(1),
-        adminTotalSpent: admin.firestore.FieldValue.increment(cost),
-        adminTotalProfit: admin.firestore.FieldValue.increment(estimatedProfitXAF),
-        adminLastOrderAt: admin.firestore.FieldValue.serverTimestamp(),
-        adminLastOrderAtMs: Date.now(),
-      });
-
-      const orderRef = db.collection('autoOrders').doc();
-      transaction.set(orderRef, {
-        orderId: finalOrderId,
-        userId: uid,
-        provider: 'smmwiz',
-        providerOrderId: providerOrderId,
-        providerServiceId: parseInt(serviceId),
-        serviceId: parseInt(serviceId),
-        serviceName: service.name,
-        serviceType: type,
-        platform: platform,
-        link: link,
-        quantity: qty,
-        priceXAF: cost,
-        providerCostXAF,
-        estimatedProfitXAF,
-        providerMultiplier: SMMWIZ_MULTIPLIER,
-        profitCalculationVersion: 1,
-        status: 'En attente',
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        providerStartCount: 0,
-        providerRemains: qty,
-        refunded: false,
-        refundedAmount: 0,
-        orderParams: JSON.stringify(orderParams),
-      });
-      addAdminOperationLog(transaction, { type: 'order_debit', category: 'commande', action: 'Commande passée', userId: uid, amountXAF: cost, provider: 'SMMWIZ', transactionId: finalOrderId, status: 'CONFIRMED', balanceBefore: freshBalance, balanceAfter: newBalance, serviceName: service.name, source: 'order-api' });
-    });
-
-    res.json({ success: true, orderId: finalOrderId, newBalance });
-
-  } catch (error) {
-    const message = String(error?.message || '');
-    console.error('[SMMWiz order] Erreur de traitement:', error);
-    if (message.toLowerCase().includes('insuffisant')) return res.status(400).json({ success: false, error: message });
-    return res.status(500).json({ success: false, error: 'Impossible de confirmer la commande. Consultez d’abord « Mes commandes auto » avant de réessayer.' });
-  }
-});
-
-app.get('/api/smmwiz/order-status/:orderId', checkAuth, async (req, res) => {
-  const { orderId } = req.params;
-  const uid = req.user.uid;
-
-  try {
-    const snapshot = await db.collection('autoOrders').where('orderId', '==', orderId).limit(1).get();
-    if (snapshot.empty) {
-      return res.status(404).json({ success: false, error: 'Commande introuvable.' });
-    }
-
-    const orderDoc = snapshot.docs[0];
-    const orderData = orderDoc.data();
-
-    if (orderData.userId !== uid) {
-      return res.status(403).json({ success: false, error: 'Accès refusé.' });
-    }
-
-    if (orderData.provider !== 'smmwiz') {
-      return res.status(400).json({ success: false, error: 'Cette commande n\'est pas une commande SMMWiz.' });
-    }
-
-    const statusResult = await callSmmWiz({ action: 'status', order: orderData.providerOrderId });
-
-    if (statusResult.error) {
-      return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + statusResult.error });
-    }
-
-    const newStatus = MTP_STATUS_MAP[statusResult.status] || statusResult.status || 'En attente';
-    const startCount = parseInt(statusResult.start_count) || 0;
-    const remains = parseInt(statusResult.remains) || 0;
-    const charge = parseFloat(statusResult.charge) || 0;
-
-    let refundAmount = 0;
-    let isRefunded = orderData.refunded || false;
-
-    if (!isRefunded && (newStatus === 'Annulé' || newStatus === 'Canceled' || newStatus === 'Partiel' || newStatus === 'Partial')) {
-      let totalCost = orderData.priceXAF || 0;
-
-      if (newStatus === 'Partiel' || newStatus === 'Partial') {
-        const qty = orderData.quantity || 1;
-        const rem = remains !== undefined ? remains : qty;
-        refundAmount = Math.round((rem / qty) * totalCost);
-      } else {
-        refundAmount = totalCost;
-      }
-
-      if (refundAmount > 0) {
-        await db.runTransaction(async (t) => {
-          const freshOrder = await t.get(orderDoc.ref);
-          if (freshOrder.data().refunded) return;
-
-          const userRef = db.collection('users').doc(uid);
-          const userDoc = await t.get(userRef);
-          const bal = userDoc.exists ? (userDoc.data().balance || 0) : 0;
-
-          t.update(userRef, { balance: bal + refundAmount });
-          addAdminOperationLog(t, { type: 'order_refund', category: 'remboursement', action: 'Remboursement de commande', userId: uid, amountXAF: refundAmount, provider: 'SMMWIZ', transactionId: orderData.orderId || orderId, status: 'CONFIRMED', balanceBefore: bal, balanceAfter: bal + refundAmount, source: 'order-status' });
-          t.update(orderDoc.ref, {
-            status: newStatus,
-            providerStartCount: startCount,
-            providerRemains: remains,
-            providerCharge: charge,
-            refunded: true,
-            refundedAmount: refundAmount,
-            lastChecked: admin.firestore.FieldValue.serverTimestamp()
-          });
-        });
-        isRefunded = true;
-      }
-    } else {
-      await orderDoc.ref.update({
-        status: newStatus,
-        providerStartCount: startCount,
-        providerRemains: remains,
-        providerCharge: charge,
-        lastChecked: admin.firestore.FieldValue.serverTimestamp()
-      });
-    }
-
-    res.json({
-      success: true,
-      status: newStatus,
-      providerStatus: statusResult.status,
-      startCount: startCount,
-      remains: remains,
-      charge: charge,
-      refunded: isRefunded,
-      refundAmount: refundAmount
-    });
-
-  } catch (error) {
-    console.error('SMMWiz status error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.post('/api/smmwiz/refill', checkAuth, async (req, res) => {
-  const { orderId } = req.body;
-  const uid = req.user.uid;
-
-  if (!orderId) {
-    return res.status(400).json({ success: false, error: 'orderId requis.' });
-  }
-
-  try {
-    const snapshot = await db.collection('autoOrders').where('orderId', '==', orderId).limit(1).get();
-    if (snapshot.empty) {
-      return res.status(404).json({ success: false, error: 'Commande introuvable.' });
-    }
-
-    const orderDoc = snapshot.docs[0];
-    const orderData = orderDoc.data();
-
-    if (orderData.userId !== uid) {
-      return res.status(403).json({ success: false, error: 'Accès refusé.' });
-    }
-
-    if (orderData.provider !== 'smmwiz') {
-      return res.status(400).json({ success: false, error: 'Cette commande n\'est pas une commande SMMWiz.' });
-    }
-
-    let serviceSupportsRefill = true;
-    if (_smmwizServicesCache) {
-      const svc = _smmwizServicesCache.find(s => s.id === orderData.providerServiceId);
-      if (svc && svc.refill === false) {
-        serviceSupportsRefill = false;
-      }
-    }
-
-    if (!serviceSupportsRefill) {
-      return res.status(400).json({ success: false, error: 'Ce service ne supporte pas le refill.' });
-    }
-
-    const result = await callSmmWiz({ action: 'refill', order: orderData.providerOrderId });
-
-    if (result.error) {
-      return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + result.error });
-    }
-
-    await orderDoc.ref.update({
-      lastRefill: admin.firestore.FieldValue.serverTimestamp(),
-      refillId: result.refill || null,
-      refillStatus: 'En attente',
-    });
-
-    res.json({ success: true, refillId: result.refill });
-
-  } catch (error) {
-    console.error('SMMWiz refill error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.post('/api/smmwiz/refill-status', checkAuth, async (req, res) => {
-  const { refillId, orderId } = req.body;
-  const uid = req.user.uid;
-
-  if (!refillId) {
-    return res.status(400).json({ success: false, error: 'refillId requis.' });
-  }
-
-  try {
-    if (orderId) {
-      const orderRef = db.collection('autoOrders').doc(orderId);
-      const orderDoc = await orderRef.get();
-      if (orderDoc.exists && orderDoc.data().userId !== uid) {
-        return res.status(403).json({ success: false, error: 'Accès refusé.' });
-      }
-    }
-
-    const result = await callSmmWiz({ action: 'refill_status', refill: refillId });
-
-    if (result.error) {
-      return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + result.error });
-    }
-
-    if (orderId && result.status) {
-      await db.collection('autoOrders').doc(orderId).update({
-        refillStatus: result.status,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp()
-      });
-    }
-
-    res.json({ success: true, status: result.status, refillId: refillId });
-
-  } catch (error) {
-    console.error('SMMWiz refill status error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.post('/api/smmwiz/cancel', checkAuth, async (req, res) => {
-  const { orderId } = req.body;
-  const uid = req.user.uid;
-
-  if (!orderId) {
-    return res.status(400).json({ success: false, error: 'orderId requis.' });
-  }
-
-  try {
-    const snapshot = await db.collection('autoOrders').where('orderId', '==', orderId).limit(1).get();
-    if (snapshot.empty) {
-      return res.status(404).json({ success: false, error: 'Commande introuvable.' });
-    }
-
-    const orderDoc = snapshot.docs[0];
-    const orderData = orderDoc.data();
-
-    if (orderData.userId !== uid) {
-      return res.status(403).json({ success: false, error: 'Accès refusé.' });
-    }
-
-    if (orderData.provider !== 'smmwiz') {
-      return res.status(400).json({ success: false, error: 'Cette commande n\'est pas une commande SMMWiz.' });
-    }
-
-    if (orderData.refunded) {
-      return res.status(400).json({ success: false, error: 'Cette commande a déjà été remboursée.' });
-    }
-
-    const currentStatus = (orderData.status || '').toLowerCase();
-    if (!['en attente', 'pending', 'en cours', 'in progress', 'processing'].includes(currentStatus)) {
-      return res.status(400).json({ success: false, error: 'Cette commande ne peut plus être annulée, son statut ne le permet pas.' });
-    }
-
-    const cancelResult = await callSmmWiz({ action: 'cancel', orders: orderData.providerOrderId });
-
-    if (Array.isArray(cancelResult)) {
-      const entry = cancelResult.find(r => parseInt(r.order) === parseInt(orderData.providerOrderId));
-      if (entry && entry.cancel && entry.cancel.error) {
-        return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + entry.cancel.error });
-      }
-    } else if (cancelResult.error) {
-      return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + cancelResult.error });
-    }
-
-    res.json({
-      success: true,
-      message: "Demande d'annulation transmise au fournisseur. Le remboursement sera effectué automatiquement dès que le fournisseur confirmera l'annulation."
-    });
-
-  } catch (error) {
-    console.error('SMMWiz cancel error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.get('/api/smmgen/services', async (req, res) => {
-  return res.redirect(307, '/api/smmwiz/services');
-});
-
-app.post('/api/smmgen/order', checkAuth, async (req, res) => {
-  return app._router.handle({ ...req, url: '/api/smmwiz/order', originalUrl: '/api/smmwiz/order' }, res, () => {});
-});
-
-app.get('/api/smmgen/order-status/:orderId', checkAuth, async (req, res) => {
-  const { orderId } = req.params;
-  const uid = req.user.uid;
-
-  try {
-    const snapshot = await db.collection('autoOrders').where('orderId', '==', orderId).limit(1).get();
-    if (snapshot.empty) {
-      return res.status(404).json({ success: false, error: 'Commande introuvable.' });
-    }
-
-    const orderDoc = snapshot.docs[0];
-    const orderData = orderDoc.data();
-
-    if (orderData.userId !== uid) {
-      return res.status(403).json({ success: false, error: 'Accès refusé.' });
-    }
-
-    if (orderData.provider === 'smmgen') {
-      return res.status(410).json({
-        success: false,
-        error: 'Cette commande provient de l\'ancien fournisseur SMMGen qui n\'est plus actif. Le suivi n\'est plus disponible. Contactez le support si nécessaire.'
-      });
-    }
-
-    if (orderData.provider === 'smmwiz') {
-      const statusResult = await callSmmWiz({ action: 'status', order: orderData.providerOrderId });
-
-      if (statusResult.error) {
-        return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + statusResult.error });
-      }
-
-      const newStatus = MTP_STATUS_MAP[statusResult.status] || statusResult.status || 'En attente';
-      const startCount = parseInt(statusResult.start_count) || 0;
-      const remains = parseInt(statusResult.remains) || 0;
-      const charge = parseFloat(statusResult.charge) || 0;
-
-      let refundAmount = 0;
-      let isRefunded = orderData.refunded || false;
-
-      if (!isRefunded && (newStatus === 'Annulé' || newStatus === 'Canceled' || newStatus === 'Partiel' || newStatus === 'Partial')) {
-        let totalCost = orderData.priceXAF || 0;
-        if (newStatus === 'Partiel' || newStatus === 'Partial') {
-          const qty = orderData.quantity || 1;
-          const rem = remains !== undefined ? remains : qty;
-          refundAmount = Math.round((rem / qty) * totalCost);
-        } else {
-          refundAmount = totalCost;
-        }
-
-        if (refundAmount > 0) {
-          await db.runTransaction(async (t) => {
-            const freshOrder = await t.get(orderDoc.ref);
-            if (freshOrder.data().refunded) return;
-
-            const userRef = db.collection('users').doc(uid);
-            const userDoc = await t.get(userRef);
-            const bal = userDoc.exists ? (userDoc.data().balance || 0) : 0;
-
-            t.update(userRef, { balance: bal + refundAmount });
-            addAdminOperationLog(t, { type: 'order_refund', category: 'remboursement', action: 'Remboursement de commande', userId: uid, amountXAF: refundAmount, provider: 'SMMGEN', transactionId: orderData.orderId || orderId, status: 'CONFIRMED', balanceBefore: bal, balanceAfter: bal + refundAmount, source: 'order-status' });
-            t.update(orderDoc.ref, {
-              status: newStatus,
-              providerStartCount: startCount,
-              providerRemains: remains,
-              providerCharge: charge,
-              refunded: true,
-              refundedAmount: refundAmount,
-              lastChecked: admin.firestore.FieldValue.serverTimestamp()
-            });
-          });
-          isRefunded = true;
-        }
-      } else {
-        await orderDoc.ref.update({
-          status: newStatus,
-          providerStartCount: startCount,
-          providerRemains: remains,
-          providerCharge: charge,
-          lastChecked: admin.firestore.FieldValue.serverTimestamp()
-        });
-      }
-
-      return res.json({
-        success: true,
-        status: newStatus,
-        providerStatus: statusResult.status,
-        startCount: startCount,
-        remains: remains,
-        charge: charge,
-        refunded: isRefunded,
-        refundAmount: refundAmount
-      });
-    }
-
-    return res.status(400).json({ success: false, error: 'Fournisseur non reconnu pour cette commande.' });
-
-  } catch (error) {
-    console.error('SMMGen compat status error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.post('/api/smmgen/refill', checkAuth, async (req, res) => {
-  const { orderId } = req.body;
-  const uid = req.user.uid;
-
-  if (!orderId) {
-    return res.status(400).json({ success: false, error: 'orderId requis.' });
-  }
-
-  try {
-    const snapshot = await db.collection('autoOrders').where('orderId', '==', orderId).limit(1).get();
-    if (snapshot.empty) {
-      return res.status(404).json({ success: false, error: 'Commande introuvable.' });
-    }
-
-    const orderDoc = snapshot.docs[0];
-    const orderData = orderDoc.data();
-
-    if (orderData.userId !== uid) {
-      return res.status(403).json({ success: false, error: 'Accès refusé.' });
-    }
-
-    if (orderData.provider === 'smmgen') {
-      return res.status(410).json({
-        success: false,
-        error: 'Le refill n\'est plus disponible pour les commandes de l\'ancien fournisseur SMMGen.'
-      });
-    }
-
-    if (orderData.provider === 'smmwiz') {
-      const result = await callSmmWiz({ action: 'refill', order: orderData.providerOrderId });
-
-      if (result.error) {
-        return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + result.error });
-      }
-
-      await orderDoc.ref.update({
-        lastRefill: admin.firestore.FieldValue.serverTimestamp(),
-        refillId: result.refill || null,
-        refillStatus: 'En attente',
-      });
-
-      return res.json({ success: true, refillId: result.refill });
-    }
-
-    return res.status(400).json({ success: false, error: 'Fournisseur non reconnu pour cette commande.' });
-
-  } catch (error) {
-    console.error('SMMGen compat refill error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.post('/api/smmgen/refill-status', checkAuth, async (req, res) => {
-  const { refillId, orderId } = req.body;
-  const uid = req.user.uid;
-
-  if (!refillId) {
-    return res.status(400).json({ success: false, error: 'refillId requis.' });
-  }
-
-  try {
-    if (orderId) {
-      const orderRef = db.collection('autoOrders').doc(orderId);
-      const orderDoc = await orderRef.get();
-      if (orderDoc.exists && orderDoc.data().userId !== uid) {
-        return res.status(403).json({ success: false, error: 'Accès refusé.' });
-      }
-    }
-
-    const result = await callSmmWiz({ action: 'refill_status', refill: refillId });
-
-    if (result.error) {
-      return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + result.error });
-    }
-
-    if (orderId && result.status) {
-      await db.collection('autoOrders').doc(orderId).update({
-        refillStatus: result.status,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp()
-      });
-    }
-
-    res.json({ success: true, status: result.status, refillId: refillId });
-
-  } catch (error) {
-    console.error('SMMGen compat refill status error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.post('/api/smmgen/cancel', checkAuth, async (req, res) => {
-  const { orderId } = req.body;
-  const uid = req.user.uid;
-
-  if (!orderId) {
-    return res.status(400).json({ success: false, error: 'orderId requis.' });
-  }
-
-  try {
-    const snapshot = await db.collection('autoOrders').where('orderId', '==', orderId).limit(1).get();
-    if (snapshot.empty) {
-      return res.status(404).json({ success: false, error: 'Commande introuvable.' });
-    }
-
-    const orderDoc = snapshot.docs[0];
-    const orderData = orderDoc.data();
-
-    if (orderData.userId !== uid) {
-      return res.status(403).json({ success: false, error: 'Accès refusé.' });
-    }
-
-    if (orderData.provider === 'smmgen') {
-      return res.status(410).json({
-        success: false,
-        error: 'L\'annulation n\'est plus disponible pour les commandes de l\'ancien fournisseur SMMGen.'
-      });
-    }
-
-    if (orderData.provider === 'smmwiz') {
-      if (orderData.refunded) {
-        return res.status(400).json({ success: false, error: 'Cette commande a déjà été remboursée.' });
-      }
-
-      const currentStatus = (orderData.status || '').toLowerCase();
-      if (!['en attente', 'pending', 'en cours', 'in progress', 'processing'].includes(currentStatus)) {
-        return res.status(400).json({ success: false, error: 'Cette commande ne peut plus être annulée, son statut ne le permet pas.' });
-      }
-
-      const cancelResult = await callSmmWiz({ action: 'cancel', orders: orderData.providerOrderId });
-
-      if (Array.isArray(cancelResult)) {
-        const entry = cancelResult.find(r => parseInt(r.order) === parseInt(orderData.providerOrderId));
-        if (entry && entry.cancel && entry.cancel.error) {
-          return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + entry.cancel.error });
-        }
-      } else if (cancelResult.error) {
-        return res.status(400).json({ success: false, error: 'Erreur SMMWiz: ' + cancelResult.error });
-      }
-
-      return res.json({
-        success: true,
-        message: "Demande d'annulation transmise au fournisseur. Le remboursement sera effectué automatiquement dès que le fournisseur confirmera l'annulation."
-      });
-    }
-
-    return res.status(400).json({ success: false, error: 'Fournisseur non reconnu pour cette commande.' });
-
-  } catch (error) {
-    console.error('SMMGen compat cancel error:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -5287,19 +4493,6 @@ async function getServicesData() {
     } catch (e) { console.warn('Erreur AFB:', e.message); }
   }
 
-  if (process.env.SMMWIZ_API_KEY) {
-    try {
-      const smmwizData = await callSmmWiz({ action: 'services' });
-      if (Array.isArray(smmwizData)) {
-        smmwizData.forEach(s => {
-          const rate = parseFloat(s.rate) || 0; const providerCost = Math.round(rate * SMMWIZ_USD_TO_XAF);
-          const finalPrice = Math.round(providerCost * SMMWIZ_MULTIPLIER); const profit = finalPrice - providerCost;
-          allServices.push({ id: s.service, provider: 'SMMWiz', name: s.name, category: s.category || '', providerCost, finalPrice, profit, profitMargin: Math.round((profit / finalPrice) * 100) || 0, min: parseInt(s.min) || 0, max: parseInt(s.max) || 0 });
-        });
-      }
-    } catch (e) { console.warn('Erreur SMMWiz:', e.message); }
-  }
-
   const prices = allServices.map(s => s.finalPrice);
   const minPrice = prices.length ? Math.min(...prices) : 0; const maxPrice = prices.length ? Math.max(...prices) : 0;
   const avgPrice = prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : 0;
@@ -5320,14 +4513,10 @@ async function getServicesData() {
       MTP: MTP_MULTIPLIER,
       EXO: EXO_MULTIPLIER,
       AfriqueBoost: AFB_MULTIPLIER,
-      SMMGen: SMMGEN_MULTIPLIER,
-      SMMWiz: SMMWIZ_MULTIPLIER,
     },
     rates: {
       MTP_USD_TO_XAF,
       EXO_USD_TO_XAF,
-      SMMWIZ_USD_TO_XAF,
-      SMMGEN_USD_TO_XAF,
     },
     generatedAt: new Date().toISOString(),
   };
@@ -6588,7 +5777,7 @@ function getCountryAliases(value) {
 }
 
 function getOrderAmountXAF(d = {}, collectionName = '') {
-  const keys = ['priceXAF','chargedAmountXAF','paidAmountXAF','amountXAF','finalPriceXAF','orderPriceXAF','totalPriceXAF','totalAmountXAF'];
+  const keys = ['finalPriceXAF','chargedAmountXAF','priceXAF','paidAmountXAF','amountXAF','orderPriceXAF','totalPriceXAF','totalAmountXAF'];
   if (collectionName === 'commandes') keys.push('totalCost','finalCost','cost');
   keys.push('amount','totalAmount','total');
   let explicitZero = false;
@@ -6638,43 +5827,21 @@ function findAdminServiceForOrder(order = {}, provider = null, collectionName = 
 
 function computeAdminOrderTotalsFromService(order = {}, service = null, provider = null, collectionName = '') {
   const qty = getOrderQuantityValue(order);
-  const providerName = normalizeProvider(provider || order.provider || order.fournisseur || order.providerName || order.supplier || (collectionName === 'commandes' ? 'EXO' : null));
-  const serviceName = String(order.serviceName || order.service_name || order.name || order.title || order.packageName || '').toLowerCase();
-  const orderType = String(order.serviceType || order.type || service?.type || '').toLowerCase();
-  const isPackage = /package/.test(orderType) || /package/.test(serviceName);
-
+  const orderType = String(order.pricingMode || order.serviceType || order.type || service?.type || '').toLowerCase();
+  const pricingMode = normalizePricingMode(orderType);
   const unitAmount = Number(service?.finalPrice || service?.priceXAF || 0) || 0;
   const unitCost = Number(service?.providerCost || service?.providerCostXAF || 0) || 0;
 
-  if (providerName === 'SMMWiz') {
-    // Les commandes SMMWiz stockent parfois un mode de tarification spécifique.
-    // On garde le calcul simple et cohérent avec le catalogue affiché.
-    const pricingMode = getSmmWizPricingMode(orderType || service?.type || 'Default');
-    const rateUnit = unitAmount > 0 ? unitAmount : unitCost;
-    const providerUnit = unitCost > 0 ? unitCost : Math.max(0, rateUnit - 0);
-    if (pricingMode === 'package') {
-      const amount = rateUnit;
-      const providerCostXAF = providerUnit;
-      return { amount, providerCostXAF, grossProfitXAF: amount - providerCostXAF };
-    }
-    if (pricingMode === 'per_unit') {
-      const amount = Math.round(rateUnit * qty);
-      const providerCostXAF = Math.round(providerUnit * qty);
-      return { amount, providerCostXAF, grossProfitXAF: amount - providerCostXAF };
-    }
-    const amount = Math.round((rateUnit / 1000) * qty);
-    const providerCostXAF = Math.round((providerUnit / 1000) * qty);
-    return { amount, providerCostXAF, grossProfitXAF: amount - providerCostXAF };
-  }
-
-  if (isPackage) {
-    const amount = unitAmount;
-    const providerCostXAF = unitCost;
-    return { amount, providerCostXAF, grossProfitXAF: amount - providerCostXAF };
-  }
-
-  const amount = Math.round((unitAmount / 1000) * qty);
-  const providerCostXAF = Math.round((unitCost / 1000) * qty);
+  const amount = pricingMode === 'package'
+    ? unitAmount
+    : pricingMode === 'per_unit'
+      ? Math.round(unitAmount * qty)
+      : Math.round((unitAmount / 1000) * qty);
+  const providerCostXAF = pricingMode === 'package'
+    ? unitCost
+    : pricingMode === 'per_unit'
+      ? Math.round(unitCost * qty)
+      : Math.round((unitCost / 1000) * qty);
   return { amount, providerCostXAF, grossProfitXAF: amount - providerCostXAF };
 }
 
@@ -6693,69 +5860,71 @@ async function ensureAdminServicesCatalog() {
 // quand rawProvider est null (cas EXO)
 async function getOrderFinancials(d = {}, rawProvider = null, collectionName = '') {
   let amount = getOrderAmountXAF(d, collectionName);
-
-  let resolvedProvider = null;
-  if (rawProvider) {
-    resolvedProvider = rawProvider;
-  } else if (d.provider || d.fournisseur || d.providerName || d.supplier || d.api) {
-    resolvedProvider = d.provider || d.fournisseur || d.providerName || d.supplier || d.api;
-  } else if (collectionName && KNOWN_PROVIDER_BY_COLLECTION[collectionName]) {
-    resolvedProvider = KNOWN_PROVIDER_BY_COLLECTION[collectionName];
-  }
-
+  const explicitProvider = rawProvider || d.provider || d.fournisseur || d.providerName || d.supplier || d.api || null;
+  const resolvedProvider = (!explicitProvider || (collectionName === 'commandes' && String(explicitProvider).toLowerCase() === 'commandes'))
+    ? (KNOWN_PROVIDER_BY_COLLECTION[collectionName] || explicitProvider)
+    : explicitProvider;
   const provider = normalizeProvider(resolvedProvider);
+  const multiplierByProvider = { MTP: MTP_MULTIPLIER, EXO: EXO_MULTIPLIER, AfriqueBoost: AFB_MULTIPLIER };
   const storedMultiplier = Number(d.providerMultiplier || d.multiplier || 0);
-  const multiplierByProvider = { MTP: MTP_MULTIPLIER, EXO: EXO_MULTIPLIER, AfriqueBoost: AFB_MULTIPLIER, SMMWiz: SMMWIZ_MULTIPLIER, SMMGen: SMMGEN_MULTIPLIER };
-  const multiplier = storedMultiplier > 1 ? storedMultiplier : multiplierByProvider[provider];
+  const multiplier = storedMultiplier > 0 ? storedMultiplier : multiplierByProvider[provider];
+
   const costCandidates = [d.providerCostXAF, d.supplierCostXAF, d.provider_cost_xaf, d.supplier_cost_xaf]
     .filter(value => value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value)))
     .map(value => Math.max(0, Number(value)));
-  const positiveStoredCost = costCandidates.find(value => value > 0);
-  let providerCostXAF = positiveStoredCost !== undefined
-    ? positiveStoredCost
-    : (costCandidates.length ? 0 : null);
+  const storedCost = costCandidates.find(value => value > 0);
+  let providerCostXAF = storedCost === undefined ? null : storedCost;
   let providerCostEstimated = false;
 
-  const storedProfit = d.estimatedProfitXAF;
-  const hasPositiveStoredProfit = storedProfit !== undefined && storedProfit !== null &&
-    Number.isFinite(Number(storedProfit)) && Number(storedProfit) > 0;
+  // Version 2 contains an immutable provider-rate snapshot. Do not replace a
+  // real loss with a positive guessed margin when a discount exceeded markup.
+  if (Number(d.profitCalculationVersion || 0) >= 2 && providerCostXAF !== null && amount !== null) {
+    const refundedAmount = Math.max(0, Number(d.refundedAmount ?? d.refundAmount ?? 0) || 0);
+    const grossProfitXAF = amount - providerCostXAF - refundedAmount;
+    return {
+      amount, provider, providerCostXAF, grossProfitXAF,
+      profitMarginPct: amount > 0 ? Math.round((grossProfitXAF / amount) * 10000) / 100 : null,
+      providerCostEstimated: false, profitEstimated: false,
+      multiplier: multiplier || null, refundedAmount,
+    };
+  }
 
-  if ((providerCostXAF === null || providerCostXAF <= 0) && amount !== null && amount > 0 &&
-      hasPositiveStoredProfit && Number(storedProfit) < amount) {
+  const storedProfit = d.estimatedProfitXAF;
+  if (providerCostXAF === null && amount !== null && amount > 0 &&
+      storedProfit !== undefined && storedProfit !== null && Number.isFinite(Number(storedProfit)) &&
+      Number(storedProfit) > 0 && !multiplier) {
     providerCostXAF = amount - Number(storedProfit);
     providerCostEstimated = true;
   }
 
-  const invalidStoredCost = providerCostXAF === null || providerCostXAF <= 0 ||
-    (amount !== null && amount > 0 && providerCostXAF >= amount);
-  if (amount !== null && amount > 0 && multiplier && multiplier > 1 && invalidStoredCost) {
-    providerCostXAF = Math.min(amount, Math.max(0, Math.round(amount / multiplier)));
+  // EXO reseller orders written before the snapshot migration stored their
+  // undiscounted retail price in originalCost. Use it instead of the discounted
+  // amount so that the supplier cost is not understated.
+  const originalRetailPrice = Number(d.listPriceXAF ?? d.originalCost ?? d.originalPrice ?? 0);
+  if (providerCostXAF === null && multiplier && multiplier > 0 && amount !== null && amount > 0) {
+    const referencePrice = Number.isFinite(originalRetailPrice) && originalRetailPrice > 0
+      ? originalRetailPrice : amount;
+    providerCostXAF = Math.round(referencePrice / multiplier);
     providerCostEstimated = true;
   }
 
-  let grossProfitXAF = storedProfit !== undefined && storedProfit !== null && Number.isFinite(Number(storedProfit))
-    ? Number(storedProfit)
-    : (amount !== null && providerCostXAF !== null ? amount - providerCostXAF : null);
-
-  if (amount !== null && amount > 0 && providerCostXAF !== null &&
-      providerCostXAF < amount && (grossProfitXAF === null || grossProfitXAF <= 0)) {
-    grossProfitXAF = amount - providerCostXAF;
-    providerCostEstimated = true;
-  }
-
-  if ((amount === null || amount <= 0 || providerCostXAF === null || providerCostXAF <= 0 || grossProfitXAF === null) && d.serviceName) {
+  if ((amount === null || providerCostXAF === null || providerCostXAF <= 0) && d.serviceName) {
     const catalog = await ensureAdminServicesCatalog();
-    const service = findAdminServiceForOrder(d, provider, collectionName) || catalog.find(s => normalizeLooseLookup(s.name).includes(normalizeLooseLookup(d.serviceName)) || normalizeLooseLookup(d.serviceName).includes(normalizeLooseLookup(s.name)));
+    const service = findAdminServiceForOrder(d, provider, collectionName) ||
+      catalog.find(s => normalizeLooseLookup(s.name).includes(normalizeLooseLookup(d.serviceName)) ||
+        normalizeLooseLookup(d.serviceName).includes(normalizeLooseLookup(s.name)));
     if (service) {
       const serviceTotals = computeAdminOrderTotalsFromService(d, service, provider, collectionName);
       if (amount === null || amount <= 0) amount = serviceTotals.amount;
       if (providerCostXAF === null || providerCostXAF <= 0) providerCostXAF = serviceTotals.providerCostXAF;
-      if (grossProfitXAF === null || grossProfitXAF <= 0) grossProfitXAF = serviceTotals.grossProfitXAF;
       providerCostEstimated = true;
     }
   }
 
-  const refundedAmount = Number(d.refundedAmount ?? d.refundAmount ?? 0) || 0;
+  const refundedAmount = Math.max(0, Number(d.refundedAmount ?? d.refundAmount ?? 0) || 0);
+  const grossProfitXAF = amount !== null && providerCostXAF !== null
+    ? amount - providerCostXAF - refundedAmount
+    : null;
   return {
     amount, provider, providerCostXAF, grossProfitXAF,
     profitMarginPct: amount > 0 && grossProfitXAF !== null ? Math.round((grossProfitXAF / amount) * 10000) / 100 : null,
@@ -7013,7 +6182,7 @@ adminRouter.get('/overview', async (req, res) => {
       depositsCreditedXAFToday: depositsTodayStats.totalCreditedXAF,
       giftsPending: Number(giftsPending.data().count || 0),
       giftsLate: Number(giftsLate.data().count || 0),
-      multipliers: { MTP: MTP_MULTIPLIER, EXO: EXO_MULTIPLIER, AfriqueBoost: AFB_MULTIPLIER, SMMGen: SMMGEN_MULTIPLIER, SMMWiz: SMMWIZ_MULTIPLIER },
+      multipliers: { MTP: MTP_MULTIPLIER, EXO: EXO_MULTIPLIER, AfriqueBoost: AFB_MULTIPLIER },
       generatedAt: now.toISOString(),
       revenueScope: 'Les ventes, coûts et marges couvrent toutes les collections de commandes (autoOrders, commandes EXO, etc.).',
       dailyVisitsNote: 'Les visites par jour sont comptées depuis le déploiement du compteur dailyCounters. Les jours antérieurs restent à 0.',
@@ -7403,7 +6572,7 @@ async function enrichAdminOrderUsers(orders) {
 async function normalizeAdminOrder(doc, collectionName) {
   const data = (doc && typeof doc.data === 'function' ? doc.data() : {}) || {};
   const ownerId = pickOrderOwnerId(data);
-  const provider = String(data.provider || data.providerName || data.fournisseur || data.vendor || data.partner || data.api || collectionName || '').trim() || collectionName || 'unknown';
+  const provider = String(data.provider || data.providerName || data.fournisseur || data.vendor || data.partner || data.api || KNOWN_PROVIDER_BY_COLLECTION[collectionName] || collectionName || 'unknown').trim() || collectionName || 'unknown';
   const rawStatus = data.status || data.orderStatus || data.state || data.etat || data.paymentStatus || data.deliveryStatus || '';
   const createdAt = data.createdAt || data.created_at || data.date || data.timestamp || data.dateCreated || data.orderDate || data.order_date || null;
   const userEmail = data.customerEmail || data.customer_email || data.email || data.userEmail || null;
@@ -7523,7 +6692,10 @@ async function applyOrderRefund(orderRef, ownerId, provider, transactionLabel, r
 }
 
 async function verifyAdminOrderDocument(orderRef, orderData = {}, collectionName = '') {
-  const provider = normalizeProvider(orderData.provider || orderData.fournisseur || orderData.providerName || orderData.supplier || orderData.api || (collectionName === 'commandes' ? 'EXO' : null));
+  const provider = normalizeProvider(orderData.provider || orderData.fournisseur || orderData.providerName || orderData.supplier || orderData.api || KNOWN_PROVIDER_BY_COLLECTION[collectionName] || null);
+  if (provider === 'SMMWiz' || provider === 'SMMGen') {
+    throw new Error('Cette commande provient d’un fournisseur historique désactivé. Son ancien statut reste consultable, mais aucune requête fournisseur ne sera envoyée.');
+  }
   const providerOrderId = pickOrderProviderReference(orderData);
   if (!providerOrderId && provider !== 'SMMGen') {
     throw new Error('Aucune référence fournisseur trouvée pour cette commande.');
@@ -7560,15 +6732,6 @@ async function verifyAdminOrderDocument(orderRef, orderData = {}, collectionName
     remains = parseInt(result.remains) || 0;
     startCount = parseInt(result.start_count) || 0;
     extraUpdates = { providerStartCount: startCount, providerRemains: remains };
-  } else if (provider === 'SMMWiz') {
-    const result = await callSmmWiz({ action: 'status', order: providerOrderId });
-    if (result.error) throw new Error('Erreur SMMWiz: ' + result.error);
-    providerStatus = result.status;
-    mappedStatus = normalizeAdminOrderStatus(provider, providerStatus);
-    remains = parseInt(result.remains) || 0;
-    startCount = parseInt(result.start_count) || 0;
-    charge = parseFloat(result.charge) || 0;
-    extraUpdates = { providerStartCount: startCount, providerRemains: remains, providerCharge: charge };
   } else if (provider === 'SMMGen') {
     throw new Error('SMMGen est un ancien fournisseur inactif : aucune vérification disponible.');
   } else {
@@ -9837,15 +9000,14 @@ try {
     callMTP,
     callExo,
     callAfriqueBoost,
-    callSmmWiz,
+
     detectPlatformName,
     MTP_USD_TO_XAF,
     MTP_MULTIPLIER,
     EXO_USD_TO_XAF,
     EXO_MULTIPLIER,
     AFB_MULTIPLIER,
-    SMMWIZ_USD_TO_XAF,
-    SMMWIZ_MULTIPLIER,
+
   });
   app.use('/api/v1', publicRouter);
   console.log('✅ Routeur API publique monté sur /api/v1 (codes opaques, sources multiples)');

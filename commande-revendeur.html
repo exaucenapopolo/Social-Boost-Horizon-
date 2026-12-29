@@ -1360,10 +1360,29 @@
           document.getElementById('userBalance').textContent = formatPrice(userBalanceXAF);
 
           if (data.isReseller === true) {
-            resellerDiscount = Number(data.discountRate || 5);
-            resellerLevel = data.resellerLevel || 'Débutant';
+            const resellerOrderCount = Number(data.resellerOrderCount ?? data.totalOrders ?? 0) || 0;
+            if (resellerOrderCount >= 20) {
+              resellerLevel = 'Platine'; resellerDiscount = 20;
+            } else if (resellerOrderCount >= 15) {
+              resellerLevel = 'Or'; resellerDiscount = 15;
+            } else if (resellerOrderCount >= 10) {
+              resellerLevel = 'Argent'; resellerDiscount = 10;
+            } else if (resellerOrderCount >= 5) {
+              resellerLevel = 'Bronze'; resellerDiscount = 5;
+            } else {
+              resellerLevel = 'Initial'; resellerDiscount = 0;
+            }
             totalSavings = Number(data.totalSavings || 0);
-            weeklyOrders = Number(data.resellerWeeklyOrders || 0);
+            const todayUtc = new Date();
+            const weekThursday = new Date(Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate()));
+            weekThursday.setUTCDate(weekThursday.getUTCDate() + 4 - (weekThursday.getUTCDay() || 7));
+            const weekYear = weekThursday.getUTCFullYear();
+            const yearStartUtc = new Date(Date.UTC(weekYear, 0, 1));
+            const weekNumber = Math.ceil((((weekThursday - yearStartUtc) / 86400000) + 1) / 7);
+            const currentResellerWeekKey = `${weekYear}-W${String(weekNumber).padStart(2, '0')}`;
+            weeklyOrders = data.resellerWeekKey === currentResellerWeekKey
+              ? Number(data.resellerWeeklyOrders || 0)
+              : 0;
           } else {
             resellerDiscount = 0;
             resellerLevel = 'Non revendeur';
@@ -1745,8 +1764,7 @@
           contact: contactType === 'email' ?
             document.getElementById('emailInput').value :
             (contactType === 'whatsapp' ? document.getElementById('contactInput').value : null),
-          isResellerOrder: true,
-          discountRate: resellerDiscount
+          isResellerOrder: true
         };
 
         const res = await fetch(`${BACKEND_URL}/api/order-exo`, {
@@ -1765,8 +1783,19 @@
             totalSavings += result.savings;
             document.getElementById('totalSavings').textContent = formatPrice(totalSavings);
           }
-          weeklyOrders++;
-          document.getElementById('weeklyOrders').textContent = weeklyOrders;
+          if (result.resellerWeeklyOrders !== undefined) {
+            weeklyOrders = Number(result.resellerWeeklyOrders || 0);
+            document.getElementById('weeklyOrders').textContent = weeklyOrders;
+          }
+          if (result.nextDiscountRate !== undefined) {
+            resellerDiscount = Number(result.nextDiscountRate || 0);
+            document.getElementById('discountRate').textContent = resellerDiscount + '%';
+            document.getElementById('discountPercent').textContent = resellerDiscount;
+          }
+          if (result.resellerLevel) {
+            resellerLevel = result.resellerLevel;
+            document.getElementById('resellerLevel').textContent = resellerLevel;
+          }
 
           showNotification(
             `✅ Commande envoyée avec succès !<br><br><strong>ID:</strong> ${result.orderId}<br><strong>Économie:</strong> ${formatPrice(result.savings || 0)}<br><strong>Nouveau solde:</strong> ${formatPrice(result.newBalance)}<br><br><a href="https://socialboosthorizon.com/commandes.html" style="display:inline-flex;align-items:center;gap:8px;padding:10px 20px;background:linear-gradient(45deg,#8B5CF6,#06B6D4);color:white;border-radius:25px;text-decoration:none;font-weight:600;"><i class="fas fa-history"></i> Voir l'historique</a>`,
