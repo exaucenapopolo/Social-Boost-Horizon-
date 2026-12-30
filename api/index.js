@@ -5592,8 +5592,9 @@ adminRouter.post('/gifts/:id/execute', async (req, res) => {
       });
       clearGiftsCache();
       return res.status(202).json({
-        success: false, uncertain: true, status: 'processing', executionStatus: 'unknown',
-        error: 'Le fournisseur n’a pas répondu clairement. Pour éviter un double envoi, aucun nouvel essai automatique ne sera lancé. Vérifiez le statut fournisseur avant de réessayer.',
+        success: true, uncertain: true, status: 'processing', executionStatus: 'unknown',
+        message: 'La demande a été prise en charge, mais le fournisseur n’a pas répondu clairement. Aucun nouvel envoi automatique ne sera lancé afin d’éviter un doublon. Une vérification manuelle est nécessaire.',
+        error: 'Résultat fournisseur incertain : vérification manuelle requise.',
       });
     }
 
@@ -5618,7 +5619,11 @@ adminRouter.post('/gifts/:id/execute', async (req, res) => {
         });
       });
       clearGiftsCache();
-      return res.status(202).json({ success: false, uncertain: true, error: reason });
+      return res.status(202).json({
+        success: true, uncertain: true, status: 'processing', executionStatus: 'unknown',
+        message: reason + ' Aucun nouvel envoi automatique ne sera lancé afin d’éviter une commande en double.',
+        error: reason,
+      });
     }
 
     await db.runTransaction(async transaction => {
@@ -5702,18 +5707,19 @@ adminRouter.get('/gifts', async (req, res) => {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
 
     const status = (req.query.status || 'pending').toLowerCase();
-    const limit  = Math.min(Math.max(parseInt(req.query.limit) || 50, 10), 100);
+    const limit  = Math.min(Math.max(parseInt(req.query.limit) || 100, 10), 100);
+    const sortDirection = String(req.query.sort || 'oldest').toLowerCase() === 'newest' ? 'desc' : 'asc';
     const validStatuses = ['pending', 'processing', 'delivered', 'rejected', 'failed', 'all'];
     const useStatus = validStatuses.includes(status) ? status : 'pending';
 
-    const cacheKey = `${useStatus}:${limit}`;
+    const cacheKey = `${useStatus}:${sortDirection}:${limit}`;
     const cached = adminMemoryCache.giftsMap.get(cacheKey);
     if (cached && Date.now() < cached.expires) {
       return res.json({ success: true, claims: cached.data, cached: true, ttl: Math.round((cached.expires - Date.now()) / 1000) });
     }
 
     const giftsDateField = await detectDateField('welcomeGiftClaims');
-    let query = db.collection('welcomeGiftClaims').orderBy(giftsDateField, 'desc');
+    let query = db.collection('welcomeGiftClaims').orderBy(giftsDateField, sortDirection);
     if (useStatus !== 'all') query = query.where('status', '==', useStatus);
     const snapshot = await query.limit(limit).get();
 

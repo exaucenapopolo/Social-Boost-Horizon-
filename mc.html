@@ -353,6 +353,11 @@ textarea.msg-area:focus{border-color:var(--gold)}
   .gift-budget-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:14px}
   .gift-budget-footer span{font-size:.74rem;color:var(--text-dim);max-width:620px}
   .gift-execution-modal{max-width:660px}
+  .gift-execution-progress{border:1px solid var(--border);border-radius:10px;padding:14px;margin-top:14px;background:var(--bg)}
+  .gift-execution-progress strong{display:block;color:var(--text);font-size:.95rem}
+  .gift-execution-progress p{font-size:.82rem;color:var(--text-muted);line-height:1.5;margin:7px 0}
+  .gift-execution-progress pre{white-space:pre-wrap;overflow-wrap:anywhere;font: .78rem/1.5 inherit;color:var(--text-muted);margin:8px 0}
+  #giftExecutionEmailPrompt p{font-size:.8rem;color:var(--text-muted);margin:6px 0 12px}
   .gift-execution-summary{padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--bg);margin-bottom:16px}
   .gift-execution-summary strong{display:block;color:var(--text);font-size:.95rem}
   .gift-execution-summary small{display:block;color:var(--text-dim);margin-top:4px;overflow-wrap:anywhere}
@@ -991,9 +996,12 @@ textarea.msg-area:focus{border-color:var(--gold)}
             </select>
           </div>
           <div class="filter-group"><label>Recherche</label><input type="text" id="giftSearch" placeholder="Nom, email…" oninput="filterGifts()" style="min-width:160px;"></div>
+          <div class="filter-group"><label>Ordre</label>
+            <select id="giftSort" onchange="loadGifts()"><option value="oldest" selected>Plus anciens d’abord</option><option value="newest">Plus récents d’abord</option></select>
+          </div>
           <div class="filter-group"><label>Limite</label>
             <select id="giftLimit" onchange="loadGifts()">
-              <option value="30">30</option><option value="50" selected>50</option><option value="100">100</option>
+              <option value="30">30</option><option value="50">50</option><option value="100" selected>100</option>
             </select>
           </div>
           <button class="btn btn-outline btn-sm" onclick="resetGiftFilters()" style="margin-left:auto;"><i class="fas fa-undo"></i></button>
@@ -1064,8 +1072,8 @@ textarea.msg-area:focus{border-color:var(--gold)}
     <div class="modal-header"><h3><i class="fas fa-gift" style="color:var(--gold);"></i> Valider et traiter le cadeau</h3><button class="modal-close" onclick="closeGiftExecutionModal()">&times;</button></div>
     <div class="modal-body">
       <div class="gift-execution-summary" id="giftExecutionSummary"></div>
-      <div class="preview-label">Deuxième confirmation — souhaitez-vous lancer le traitement automatiquement ?</div>
-      <div class="gift-execution-choices">
+      <div class="preview-label" id="giftExecutionIntro">Deuxième confirmation — choisissez le mode, puis confirmez le lancement. L’ancienneté de la demande ne bloque pas son traitement.</div>
+      <div class="gift-execution-choices" id="giftExecutionChoices">
         <label class="gift-execution-choice">
           <input type="radio" name="giftExecutionMode" id="giftExecutionAutomatic" value="automatic" checked onchange="onGiftExecutionModeChange()">
           <span><strong id="giftAutomaticTitle">Oui, traiter automatiquement</strong><small id="giftAutomaticDescription">Le système exécute le cadeau et enregistre son coût dans le budget dédié.</small></span>
@@ -1084,6 +1092,18 @@ textarea.msg-area:focus{border-color:var(--gold)}
         <div class="gift-execution-note">La commande passe par le parcours standard, sans débiter le portefeuille de l’utilisateur et sans l’ajouter aux ventes commerciales.</div>
       </div>
       <div class="gift-execution-note warning" id="giftExecutionBudgetWarning">Le budget dédié doit être configuré avant toute exécution automatique.</div>
+      <div id="giftExecutionProgress" class="gift-execution-progress" style="display:none;" role="status" aria-live="polite">
+        <strong id="giftExecutionProgressTitle">Traitement en cours…</strong>
+        <p id="giftExecutionProgressMessage">La demande est transmise au serveur.</p>
+        <pre id="giftExecutionProgressDetails"></pre>
+        <button type="button" class="btn btn-blue btn-sm" id="giftExecutionCheckStatusBtn" onclick="checkGiftProviderStatus(currentExecutionGift?.id)" style="display:none;"><i class="fas fa-rotate"></i> Vérifier l’avancement fournisseur</button>
+        <div id="giftExecutionEmailPrompt" style="display:none;border-top:1px solid var(--border);margin-top:14px;padding-top:14px;">
+          <strong>Prévenir l’utilisateur ?</strong>
+          <p id="giftExecutionEmailPromptText">Souhaitez-vous lui envoyer un e-mail pour l’informer ?</p>
+          <button type="button" class="btn btn-gold" onclick="sendGiftExecutionEmail()"><i class="fas fa-envelope"></i> Oui, préparer l’e-mail</button>
+          <button type="button" class="btn btn-outline" onclick="skipGiftExecutionEmail()">Non, pas maintenant</button>
+        </div>
+      </div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-outline" onclick="closeGiftExecutionModal()">Annuler</button>
@@ -1305,6 +1325,8 @@ let giftsLoaded = false;
 let currentWaGift = null;
 let currentEmailGift = null;
 let currentExecutionGift = null;
+let giftSending = false;
+let giftExecutionEmailType = 'confirmation';
 let giftServiceCatalog = [];
 let giftBudgetSnapshot = null;
 let emailSending = false;
@@ -1443,6 +1465,7 @@ function timestampToMs(ts){
   const d=new Date(ts);return isNaN(d.getTime())?0:d.getTime();
 }
 function sortByDateDesc(list){return [...list].sort((a,b)=>{const am=timestampToMs(a.createdAt||a.created_at||a.date||a.dateCreated||a.timestamp);const bm=timestampToMs(b.createdAt||b.created_at||b.date||b.dateCreated||b.timestamp);return bm-am;});}
+function sortGiftsForAdmin(list){const oldest=document.getElementById('giftSort')?.value!=='newest';return [...list].sort((a,b)=>{const am=timestampToMs(a.createdAt),bm=timestampToMs(b.createdAt);return oldest?am-bm:bm-am;});}
 function formatDate(ts){if(!ts)return '–';const ms=timestampToMs(ts);if(!ms)return '–';return new Date(ms).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});}
 function formatDateLong(ts){if(!ts)return 'récemment';const ms=timestampToMs(ts);if(!ms)return 'récemment';return new Date(ms).toLocaleDateString('fr-FR',{day:'numeric',month:'long',year:'numeric'});}
 function formatDateInput(id){const el=document.getElementById(id);if(!el||!el.value)return null;const d=new Date(el.value);return isNaN(d.getTime())?null:d;}
@@ -4178,6 +4201,11 @@ async function openGiftExecutionModal(giftId){
     showError('Un traitement automatique est déjà lancé ou doit être vérifié avant toute nouvelle action.');return;
   }
   currentExecutionGift=g;
+  giftExecutionEmailType='confirmation';
+  ['giftExecutionProgress','giftExecutionEmailPrompt'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
+  ['giftExecutionIntro','giftExecutionChoices','giftExecutionBudgetWarning'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='';});
+  const confirmBtn=document.getElementById('giftExecutionConfirmBtn');if(confirmBtn){confirmBtn.style.display='';confirmBtn.disabled=false;}
+  const checkBtn=document.getElementById('giftExecutionCheckStatusBtn');if(checkBtn)checkBtn.style.display='none';
   const summary=document.getElementById('giftExecutionSummary');
   if(summary)summary.innerHTML='<strong>'+esc(g.userName||g.email||g.userId||'Client')+' · '+esc(giftPlainLabel(g.giftType))+'</strong><small>'+esc(g.email||'E-mail non renseigné')+(g.platform?' · '+esc(g.platform):'')+'</small><small>'+esc(g.link||'Aucun lien renseigné')+'</small>';
   const money=g.giftType==='money',quantity=giftExpectedQuantity(g);
@@ -4215,59 +4243,135 @@ function closeGiftExecutionModal(){
   const modal=document.getElementById('giftExecutionModal');if(modal)modal.classList.remove('active');
   if(!giftSending)currentExecutionGift=null;
 }
+function showGiftExecutionProgress(title,message,details=''){
+  const panel=document.getElementById('giftExecutionProgress');if(panel)panel.style.display='block';
+  const t=document.getElementById('giftExecutionProgressTitle');if(t)t.textContent=title;
+  const m=document.getElementById('giftExecutionProgressMessage');if(m)m.textContent=message;
+  const d=document.getElementById('giftExecutionProgressDetails');if(d)d.textContent=details;
+}
+function setGiftExecutionEmailPrompt(type){
+  giftExecutionEmailType=type||'confirmation';
+  const prompt=document.getElementById('giftExecutionEmailPrompt');if(prompt)prompt.style.display='block';
+  const text=document.getElementById('giftExecutionEmailPromptText');
+  if(text)text.textContent='Souhaitez-vous envoyer un e-mail à '+(currentExecutionGift?.email||'cet utilisateur')+' pour l’informer du résultat ?';
+}
+async function sendGiftExecutionEmail(){
+  const gift=currentExecutionGift;if(!gift)return;
+  const id=gift.id,type=giftExecutionEmailType||'confirmation';
+  const modal=document.getElementById('giftExecutionModal');if(modal)modal.classList.remove('active');
+  currentExecutionGift=null;
+  await openGiftEmailModalForStatus(id,type);
+}
+async function skipGiftExecutionEmail(){
+  const prompt=document.getElementById('giftExecutionEmailPrompt');if(prompt)prompt.style.display='none';
+  const modal=document.getElementById('giftExecutionModal');if(modal)modal.classList.remove('active');
+  currentExecutionGift=null;
+  await loadGifts().catch(()=>{});
+  await loadGiftMetrics().catch(()=>{});
+}
 async function executeGiftAction(){
   if(!currentExecutionGift||giftSending)return;
-  const g=currentExecutionGift,automatic=document.getElementById('giftExecutionAutomatic');
+  const g=currentExecutionGift;
+  const automatic=document.getElementById('giftExecutionAutomatic');
   const isAutomatic=!!(automatic&&automatic.checked&&!automatic.disabled);
   let actionType='manual_approval',serviceId='',service=null;
   const quantity=giftExpectedQuantity(g);
   if(isAutomatic&&g.giftType==='money')actionType='balance_credit';
   else if(isAutomatic){
-    actionType='provider_order';serviceId=document.getElementById('giftServiceSelect')?.value||'';
-    service=giftServiceCatalog.find(row=>row.id===serviceId);
-    if(!serviceId||!service){showError('Sélectionnez un service standard compatible avant de continuer.');return;}
+    actionType='provider_order';
+    serviceId=String(document.getElementById('giftServiceSelect')?.value||'');
+    service=giftServiceCatalog.find(row=>String(row.id)===serviceId);
+    if(!service){showError('Sélectionnez un service standard compatible avant de continuer.');return;}
     if(quantity<Number(service.min||1)||quantity>Number(service.max||1000000)){showError('Le service ne permet pas la quantité exacte du cadeau ('+quantity+').');return;}
   }
-  let confirmText;
-  if(actionType==='balance_credit')confirmText='Confirmer le crédit automatique de 25 FCFA sur le compte de '+(g.email||g.userName||'ce client')+' ?';
-  else if(actionType==='provider_order')confirmText='Envoyer maintenant '+quantity+' '+(g.giftType==='likes'?'likes':'vues')+' via le service standard "'+service.name+'" ?\n\nCoût fournisseur estimé : '+giftMoney(giftServiceEstimateXAF(service,g))+'. Ce coût sera imputé au budget cadeaux, sans débit du client.';
-  else confirmText='Valider ce cadeau pour un traitement manuel, sans crédit automatique ni commande fournisseur ?';
-  if(!confirm(confirmText))return;
   giftSending=true;
-  const btn=document.getElementById('giftExecutionConfirmBtn');
-  if(btn){btn.disabled=true;btn.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Traitement…';}
+  const button=document.getElementById('giftExecutionConfirmBtn');
+  if(button){button.disabled=true;button.innerHTML='<i class="fas fa-circle-notch fa-spin"></i> Traitement en cours…';}
+  showGiftExecutionProgress('Confirmation reçue','Transmission de la demande au serveur. Veuillez patienter…','');
+  const checkButton=document.getElementById('giftExecutionCheckStatusBtn');if(checkButton)checkButton.style.display='none';
   try{
     const data=await fetchAdmin('/gifts/'+encodeURIComponent(g.id)+'/execute',{method:'POST',body:JSON.stringify({actionType,serviceId})});
-    g.status=data.status||g.status;g.executionStatus=data.executionStatus||g.executionStatus;
+    g.status=data.status||g.status;
+    g.executionStatus=data.executionStatus||g.executionStatus;
     if(data.providerOrderId)g.providerOrderId=data.providerOrderId;
     if(data.serviceName)g.selectedServiceName=data.serviceName;
     if(data.costXAF!=null)g.giftCostXAF=Number(data.costXAF);
     if(data.creditedAmountXAF!=null)g.creditedAmountXAF=Number(data.creditedAmountXAF);
     if(data.message)g.executionMessage=data.message;
-    closeGiftExecutionModal();filterGifts();await loadGiftMetrics().catch(()=>{});
-    showToast(data.message||'Cadeau pris en charge.');
-    const emailType=actionType==='balance_credit'?'delivered':actionType==='provider_order'?'launched':'confirmation';
-    if(confirm('Le traitement a été enregistré. Souhaitez-vous envoyer un e-mail à '+(g.email||'cet utilisateur')+' pour l’informer ?')){
-      await openGiftEmailModalForStatus(g.id,emailType);
+    const details=['Cadeau : '+giftPlainLabel(g.giftType)];
+    if(g.giftType!=='money')details.push('Quantité : '+quantity.toLocaleString('fr-FR'));
+    if(g.selectedServiceName)details.push('Service : '+g.selectedServiceName);
+    if(g.providerOrderId)details.push('Référence fournisseur : '+g.providerOrderId);
+    if(Number(g.giftCostXAF||0)>0)details.push('Coût cadeau : '+giftMoney(g.giftCostXAF));
+    if(Number(g.creditedAmountXAF||0)>0)details.push('Solde crédité : '+giftMoney(g.creditedAmountXAF));
+    if(data.uncertain||g.executionStatus==='unknown'){
+      showGiftExecutionProgress('Résultat à vérifier','Le fournisseur n’a pas confirmé clairement la réception. Aucun second envoi automatique ne sera tenté pour éviter un doublon.',details.join('\n'));
+      setGiftExecutionEmailPrompt('confirmation');
+    }else if(actionType==='balance_credit'){
+      showGiftExecutionProgress('Crédit effectué','25 FCFA ont été ajoutés au solde du compte utilisateur. Le cadeau est marqué comme livré.',details.join('\n'));
+      setGiftExecutionEmailPrompt('delivered');
+    }else if(actionType==='provider_order'){
+      showGiftExecutionProgress('Commande envoyée · en cours','La commande standard a été acceptée. Son avancement peut maintenant être vérifié auprès du fournisseur.',details.join('\n'));
+      if(checkButton)checkButton.style.display=g.providerOrderId?'inline-flex':'none';
+      setGiftExecutionEmailPrompt('launched');
+    }else{
+      showGiftExecutionProgress('Cadeau approuvé','La demande est approuvée pour traitement manuel. Aucun crédit ni commande fournisseur n’a été lancé.',details.join('\n'));
+      setGiftExecutionEmailPrompt('confirmation');
     }
-    await loadGifts();
+    if(button)button.style.display='none';
+    ['giftExecutionIntro','giftExecutionChoices','giftExecutionBudgetWarning','giftServiceArea'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
+    filterGifts();
+    await loadGiftMetrics().catch(()=>{});
+    showToast(data.message||'Traitement du cadeau enregistré.');
   }catch(error){
-    showError('Traitement du cadeau : '+error.message);await loadGifts().catch(()=>{});await loadGiftMetrics().catch(()=>{});
+    showGiftExecutionProgress('Traitement non confirmé',error.message||'Une erreur est survenue.','La demande n’a pas été confirmée. Actualisez la liste avant toute nouvelle tentative et vérifiez le fournisseur si une commande a pu partir.');
+    showError('Traitement du cadeau : '+error.message);
   }finally{
-    giftSending=false;if(btn){btn.disabled=false;btn.innerHTML='<i class="fas fa-check-double"></i> Confirmer et traiter';}
+    giftSending=false;
+    if(button)button.disabled=false;
   }
 }
 async function checkGiftProviderStatus(giftId){
-  const g=allGifts.find(row=>row.id===giftId);if(!g)return;
+  const gift=allGifts.find(row=>row.id===giftId);
+  if(!gift)return;
+  currentExecutionGift=gift;
+  const modal=document.getElementById('giftExecutionModal');if(modal)modal.classList.add('active');
+  ['giftExecutionIntro','giftExecutionChoices','giftExecutionBudgetWarning','giftServiceArea'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
+  const confirmButton=document.getElementById('giftExecutionConfirmBtn');if(confirmButton)confirmButton.style.display='none';
+  const emailPrompt=document.getElementById('giftExecutionEmailPrompt');if(emailPrompt)emailPrompt.style.display='none';
+  const checkButton=document.getElementById('giftExecutionCheckStatusBtn');
+  if(!gift.providerOrderId){
+    if(checkButton)checkButton.style.display='none';
+    showGiftExecutionProgress('Vérification manuelle nécessaire','Aucune référence fournisseur n’a été enregistrée. Le système ne relancera pas automatiquement une commande incertaine.',gift.executionError||'Vérifiez directement auprès du fournisseur avant de tenter une nouvelle commande.');
+    return;
+  }
+  showGiftExecutionProgress('Vérification en cours','Interrogation du fournisseur avec la référence '+gift.providerOrderId+'…','');
+  if(checkButton){checkButton.style.display='inline-flex';checkButton.disabled=true;}
   try{
     const data=await fetchAdmin('/gifts/'+encodeURIComponent(giftId)+'/check-status',{method:'POST',body:'{}'});
-    g.status=data.status||g.status;g.executionStatus=data.status==='delivered'?'completed':data.status==='failed'?'provider_failed':'submitted';
-    g.providerStatus=data.providerStatus||null;await loadGifts();await loadGiftMetrics().catch(()=>{});
-    showToast('Statut fournisseur : '+(data.providerStatus||data.status));
-    if(data.status==='delivered'&&confirm('Le fournisseur confirme la livraison. Souhaitez-vous prévenir le client par e-mail ?')){
-      await openGiftEmailModalForStatus(giftId,'delivered');
+    gift.status=data.status||gift.status;
+    gift.executionStatus=data.status==='delivered'?'completed':data.status==='failed'?'provider_failed':'submitted';
+    gift.providerStatus=data.providerStatus||gift.providerStatus||null;
+    const details='Référence fournisseur : '+gift.providerOrderId+'\nStatut : '+(data.providerStatus||data.status||'inconnu')+(data.remains!=null?'\nQuantité restante : '+data.remains:'');
+    if(data.status==='delivered'){
+      showGiftExecutionProgress('Cadeau livré','Le fournisseur confirme que la commande est terminée.',details);
+      setGiftExecutionEmailPrompt('delivered');
+    }else if(data.status==='failed'){
+      showGiftExecutionProgress('Échec confirmé par le fournisseur','La commande n’a pas été livrée. Vous pouvez rouvrir cette demande pour décider d’une nouvelle tentative.',details);
+      if(emailPrompt)emailPrompt.style.display='none';
+    }else{
+      showGiftExecutionProgress('Commande toujours en cours','Le fournisseur n’a pas encore confirmé la livraison. Vous pourrez vérifier de nouveau plus tard.',details);
+      if(emailPrompt)emailPrompt.style.display='none';
     }
-  }catch(error){showError('Vérification du cadeau : '+error.message);await loadGifts().catch(()=>{});}
+    filterGifts();
+    await loadGiftMetrics().catch(()=>{});
+    showToast('Suivi mis à jour : '+(data.providerStatus||data.status));
+  }catch(error){
+    showGiftExecutionProgress('Statut indisponible',error.message||'Impossible de contacter le fournisseur.','La commande n’a pas été relancée.');
+    showError('Vérification du cadeau : '+error.message);
+  }finally{
+    if(checkButton){checkButton.disabled=false;checkButton.innerHTML='<i class="fas fa-rotate"></i> Vérifier l’avancement fournisseur';}
+  }
 }
 async function loadGifts(){
   const tb=document.getElementById('giftsBody');
@@ -4275,9 +4379,10 @@ async function loadGifts(){
   const statusFilter=document.getElementById('giftStatusFilter').value;
   const backendStatus=statusFilter==='late'?'pending':statusFilter;
   const limit=document.getElementById('giftLimit').value;
+  const sort=document.getElementById('giftSort')?.value||'oldest';
   try{
-    const d=await fetchAdmin(`/gifts?status=${backendStatus}&limit=${limit}`);
-    if(d.success){allGifts=d.claims||[];allGifts=sortByDateDesc(allGifts);filterGifts();}
+    const d=await fetchAdmin(`/gifts?status=${backendStatus}&limit=${limit}&sort=${sort}`);
+    if(d.success){allGifts=sortGiftsForAdmin(d.claims||[]);filterGifts();}
   }catch(e){tb.innerHTML=`<tr><td colspan="8" class="loading">Erreur : ${e.message}</td></tr>`;}
 }
 function filterGifts(){
@@ -4336,9 +4441,7 @@ function renderGifts(list){
       }
       actionButtons+='<button class="btn btn-red btn-sm" onclick="setGiftStatus(\''+escAttr(g.id)+'\',\'rejected\')" title="Rejeter"><i class="fas fa-xmark"></i></button>';
     }else if(g.status==='processing'){
-      actionButtons+=g.providerOrderId
-        ?'<button class="btn btn-blue btn-sm" onclick="checkGiftProviderStatus(\''+escAttr(g.id)+'\')" title="Vérifier la commande fournisseur"><i class="fas fa-rotate"></i></button>'
-        :'<button class="btn btn-outline btn-sm" disabled title="Résultat incertain : vérification manuelle"><i class="fas fa-triangle-exclamation"></i></button>';
+      actionButtons+='<button class="btn btn-blue btn-sm" onclick="checkGiftProviderStatus(\\''+escAttr(g.id)+'\\')" title="Voir l’avancement de la commande"><i class="fas fa-rotate"></i></button>';
     }else if(g.status==='failed'){
       if(g.executionStatus==='provider_failed'){
         actionButtons+='<button class="btn btn-gold btn-sm" onclick="openGiftExecutionModal(\''+escAttr(g.id)+'\')" title="Reprendre après échec fournisseur confirmé"><i class="fas fa-rotate-right"></i></button>';
