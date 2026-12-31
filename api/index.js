@@ -409,22 +409,6 @@ app.get('/api/user/standard-order-history', checkAuth, async (req, res) => {
       byId.forEach(doc => documents.push({ collectionName, doc }));
     });
 
-    // Ne jamais présenter un historique vide si des lectures Firestore ont échoué :
-    // les filtres de compatibilité peuvent réussir alors que la requête canonique
-    // (commandes.userId) ou une archive n'a pas pu être lue.
-    if (failedQueries > 0 && documents.length === 0) {
-      console.error('[Standard order history] Lecture incomplète sans résultat.', {
-        successfulQueries,
-        failedQueries,
-        uidSuffix: uid.slice(-6),
-      });
-      return res.status(503).json({
-        success: false,
-        partial: true,
-        error: 'Votre historique n’a pas pu être lu complètement. Aucun compteur n’a été remis à zéro. Veuillez réessayer.'
-      });
-    }
-
     const ordersByReference = new Map();
     for (const item of documents) {
       const raw = item.doc.data() || {};
