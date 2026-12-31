@@ -121,10 +121,11 @@ export default async function handler(req, res) {
             transaction.update(orderRef, updatePayload);
         });
 
-        return res.status(200).json({ 
-            success: true, 
-            status: nouveauStatut, 
-            remains: exoData.remains,
+        return res.status(200).json({
+            success: true,
+            status: nouveauStatut,
+            remains: exoData.remains !== undefined ? exoData.remains : orderData.exoRemains,
+            startCount: exoData.start_count !== undefined ? exoData.start_count : orderData.startCount,
             refunded: isRefundProcessed,
             refundAmount: refundAmount
         });

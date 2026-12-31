@@ -1124,44 +1124,78 @@
         updateTotalAmount();
       }
 
+      let statusRefreshInProgress = false;
+
       async function actualiserStatutsActifsBackground(orders) {
-        if (!auth.currentUser) return;
-        const idToken = await auth.currentUser.getIdToken();
-        let wasUpdated = false;
+        if (!auth.currentUser || document.hidden || statusRefreshInProgress) return;
 
-        const activeOrders = orders.filter(o => {
-            const st = (o.status || '').toLowerCase();
-            return o.exoOrderId && (!o.sourceCollection || o.sourceCollection === 'commandes') && (st.includes('en attente') || st.includes('en cours'));
+        const activeOrders = (Array.isArray(orders) ? orders : []).filter(order => {
+          const status = String(order.status || '').toLowerCase();
+          return order.exoOrderId &&
+            (!order.sourceCollection || order.sourceCollection === 'commandes') &&
+            (status.includes('en attente') || status.includes('en cours'));
         });
-
         if (activeOrders.length === 0) return;
 
-        for (const order of activeOrders) {
+        statusRefreshInProgress = true;
+        let wasUpdated = false;
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          for (const order of activeOrders) {
+            if (document.hidden) break;
             try {
-                const response = await fetch(`${BACKEND_URL}/api/exo-status`, { 
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
-                    body: JSON.stringify({ orderId: order.id })
-                });
-                const data = await response.json();
-                
-                if (data.success && data.status && data.status !== order.status) {
-                    order.status = data.status;
-                    order.exoRemains = data.remains !== undefined ? data.remains : order.exoRemains;
-                    if(data.refunded) {
-                        order.isRefunded = true;
-                        order.refundAmount = data.refundAmount;
-                    }
-                    wasUpdated = true;
+              const response = await fetch(`${BACKEND_URL}/api/exo-status`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
+                body: JSON.stringify({ orderId: order.id })
+              });
+              const data = await response.json().catch(() => ({}));
+              if (!response.ok || data.success !== true) continue;
+
+              let orderChanged = false;
+              if (data.status && data.status !== order.status) {
+                order.status = data.status;
+                orderChanged = true;
+              }
+
+              // La quantité restante peut évoluer alors que le statut reste "En cours".
+              // Il faut donc actualiser la progression indépendamment du changement de statut.
+              if (data.remains !== undefined && data.remains !== null) {
+                const remains = Number(data.remains);
+                if (Number.isFinite(remains) && remains !== Number(order.exoRemains)) {
+                  order.exoRemains = remains;
+                  orderChanged = true;
                 }
+              }
+
+              if (data.startCount !== undefined && data.startCount !== null) {
+                const startCount = Number(data.startCount);
+                if (Number.isFinite(startCount) && startCount !== Number(order.startCount)) {
+                  order.startCount = startCount;
+                  orderChanged = true;
+                }
+              }
+
+              if (data.refunded && !order.isRefunded) {
+                order.isRefunded = true;
+                order.refundAmount = Number(data.refundAmount || 0);
+                orderChanged = true;
+              }
+
+              if (orderChanged) wasUpdated = true;
             } catch (error) {
-                console.error("Erreur de rafraichissement silencieux:", error);
+              console.error("Erreur de rafraichissement silencieux:", error);
             }
+          }
+        } catch (error) {
+          console.error("Impossible de vérifier les statuts des commandes:", error);
+        } finally {
+          statusRefreshInProgress = false;
         }
 
         if (wasUpdated) {
-            applySortAndDisplay();
-            updateStats(allOrders);
+          applySortAndDisplay();
+          updateStats(allOrders);
         }
       }
 
@@ -1200,6 +1234,16 @@
         }
       }
       if (refreshBtn) refreshBtn.addEventListener('click', fetchOrders);
+
+      // Vérifie les commandes actives tant que l'historique reste ouvert.
+      // L'appel est suspendu lorsque l'onglet est masqué et reprend au retour.
+      window.setInterval(() => {
+        if (!document.hidden && auth.currentUser) actualiserStatutsActifsBackground(allOrders);
+      }, 120000);
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && auth.currentUser) actualiserStatutsActifsBackground(allOrders);
+      });
 
       // CORRECTION : Fermeture correcte de la fonction de notification
       function showNotification(message, type = 'info') {
